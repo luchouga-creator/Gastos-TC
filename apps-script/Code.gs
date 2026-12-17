@@ -1,0 +1,410 @@
+/**
+ * Gastos TC — servidor en Google Apps Script.
+ *
+ * Guarda los datos en esta Hoja de cálculo, lee de Gmail (solo lectura) las
+ * notificaciones de compra que envía IFTTT y los estados de cuenta de Santander,
+ * y envía alertas por correo cuando una categoría se acerca a su límite.
+ *
+ * Primera vez: ejecuta la función `instalar` desde el editor (botón ▶) y acepta
+ * los permisos. Luego Implementar → Nueva implementación → Aplicación web.
+ */
+
+const TABLAS = {
+  Movimientos: ['id', 'date', 'time', 'merchant', 'amount', 'cat', 'cuotas', 'cuotaVal', 'ini', 'cyc', 'defer', 'fixedId', 'note', 'card', 'src', 'ignore', 'hidden', 'by', 'stmt', 'usd', 'mid', 'created', 'updated'],
+  Categorias: ['id', 'name', 'color', 'limit', 'kw', 'order'],
+  Fijos: ['id', 'name', 'amount', 'day', 'cat', 'match'],
+  Reglas: ['id', 'cat', 'm'],
+  Estados: ['id', 'fecha', 'desde', 'hasta', 'proxDesde', 'proxHasta', 'pagarHasta', 'total', 'minimo', 'cupo', 'cupoUsado', 'saldoCuotas', 'vencimientos', 'tarjeta', 'moneda', 'msgId', 'filename', 'subject', 'estado', 'resumen', 'updated'],
+  Config: ['id', 'value']
+};
+const NUMEROS = new Set(['amount', 'cuotas', 'cuotaVal', 'defer', 'limit', 'order', 'day', 'total', 'minimo', 'cupo', 'cupoUsado', 'saldoCuotas', 'usd', 'created', 'updated']);
+const BOOLEANOS = new Set(['ignore', 'hidden']);
+const JSONS = new Set(['vencimientos', 'resumen']);
+
+const CATEGORIAS_INICIALES = [
+  ['dividendo', 'Dividendo', '#2457d6', ''],
+  ['basicos', 'Gastos básicos', '#15aabf', 'ENEL,CGE,AGUAS ANDINAS,ESSBIO,ESVAL,METROGAS,ABASTIBLE,LIPIGAS,GASCO,VTR,MOVISTAR,ENTEL,WOM,CLARO,GTD,MUNDO PACIFICO,GASTO COMUN,EDIPRO,COMUNIDAD FELIZ,COMUNIDADFELIZ'],
+  ['isapre', 'Isapre y salud', '#9c36b5', 'ISAPRE,COLMENA,CONSALUD,BANMEDICA,CRUZ BLANCA,VIDA TRES,NUEVA MASVIDA,ESENCIAL,INTEGRAMEDICA,CENTROMEDICO,CONSULTAS MEDICAS,CLINICA'],
+  ['bencina', 'Bencina y autos', '#f08c00', 'COPEC,SHELL,PETROBRAS,ARAMCO,ENEX,TERPEL,PRONTO,PARKING,ESTACIONAMIENTOS,SABA,AUTOPAGO PARK,REPUBLIC PARKING,CENTRAL PARKING,UBER TRIP,EST'],
+  ['subs', 'Suscripciones', '#5f3dc4', 'NETFLIX,SPOTIFY,YOUTUBE,GOOGLE PLAY,GOOGLE,APPLE,DISNEY,HBO,PRIME VIDEO,AMAZON PRIME,PARAMOUNT,ICLOUD,OPENAI,ANTHROPIC,MICROSOFT,KUANTO,SEGUROS CENCOSUD'],
+  ['colegio', 'Colegio', '#e0b000', 'COLEGIO,COLEGIOS,ESCUELA'],
+  ['farmacia', 'Farmacia', '#20c997', 'CRUZ VERDE,C VERDE,SALCOBRAND,AHUMADA,DR SIMI,FARMACIA,FARMACIAS,KNOP'],
+  ['verduras', 'Verduras (feria)', '#66a80f', 'FERIA,VERDULERIA,FRUTERIA,FRUTOS SECOS,PALTAS,FRUTOS PAZ'],
+  ['super', 'Supermercado', '#a61e4d', 'JUMBO,LIDER,HIP LIDER,UNIMARC,SANTA ISABEL,STA ISABEL,SANTAISABEL,TOTTUS,ACUENTA,ALVI,OK MARKET,OXXO'],
+  ['compras', 'Compras (mall)', '#e64980', 'MALL,PARQUE ARAUCO,RIPLEY,FALABELLA,PARIS,DECATHLON,H M,HYM,ZARA,MERCADOLIBRE,MERCADO LIBRE,ABCDIN,LA POLAR,SODIMAC,EASY,IKEA,PUMA,NIKE,TRICOT,OUTLET'],
+  ['comida', 'Comida y salidas', '#fd7e14', 'BK,BURGER,MCDONALDS,STARBUCKS,SBX,RAPPI,UBER EATS,PEDIDOSYA,JUAN MAESTRO,DOMINOS,PIZZA,SUSHI,ARAMARK,RESTAURANT,CAFE,COFFEE,DUNKIN,KRISPYKREME,WOK,DULCESVALE'],
+  ['universidad', 'Universidad', '#495057', 'UNIVERSIDAD,DUOC,INACAP,UANDES,UAI'],
+  ['contribuciones', 'Contribuciones e impuestos', '#7c5e3c', 'TESORERIA,TGR,CONTRIBUCIONES,SII,MUNICIPALID'],
+  ['otros', 'Otros', '#adb5bd', '']
+];
+
+/* ======================= Instalación ======================= */
+
+function instalar() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  Object.keys(TABLAS).forEach(hoja_);
+  const def = ss.getSheetByName('Hoja 1') || ss.getSheetByName('Sheet1');
+  if (def && ss.getSheets().length > 1 && def.getLastRow() === 0) ss.deleteSheet(def);
+
+  if (!leer_('Categorias').length) {
+    guardar_('Categorias', CATEGORIAS_INICIALES.map((c, i) => ({ id: c[0], name: c[1], color: c[2], kw: c[3], limit: 0, order: i })));
+  }
+  const props = PropertiesService.getScriptProperties();
+  if (!props.getProperty('APP_KEY')) props.setProperty('APP_KEY', Utilities.getUuid().replace(/-/g, '').slice(0, 20));
+  if (!config_('closeDay')) setConfig_('closeDay', '24');
+  if (!config_('alertEmails')) setConfig_('alertEmails', Session.getEffectiveUser().getEmail());
+
+  ScriptApp.getProjectTriggers().forEach(t => ScriptApp.deleteTrigger(t));
+  ScriptApp.newTrigger('sincronizar').timeBased().everyMinutes(15).create();
+  ScriptApp.newTrigger('alertas').timeBased().everyDays(1).atHour(20).create();
+
+  sincronizar();
+  Logger.log('Listo. Clave de la app: ' + props.getProperty('APP_KEY'));
+  Logger.log('Ahora: Implementar → Nueva implementación → Aplicación web (Ejecutar como: yo, Acceso: cualquier persona).');
+}
+
+/** Muestra la clave de la app en el registro de ejecución. */
+function verClave() {
+  Logger.log('Clave de la app: ' + PropertiesService.getScriptProperties().getProperty('APP_KEY'));
+}
+
+/* ======================= API web ======================= */
+
+function doGet() {
+  return json_({ ok: true, app: 'Gastos TC', mensaje: 'El servidor está funcionando.' });
+}
+
+function doPost(e) {
+  let b;
+  try { b = JSON.parse(e.postData.contents); } catch (x) { return json_({ ok: false, error: 'Solicitud inválida' }); }
+  const key = PropertiesService.getScriptProperties().getProperty('APP_KEY');
+  if (!key || b.key !== key) return json_({ ok: false, error: 'Clave incorrecta', code: 'key' });
+  try {
+    switch (b.action) {
+      case 'load':
+        return json_({ ok: true, now: Date.now(), data: cargarTodo_() });
+      case 'put':
+        if (!TABLAS[b.table] || !Array.isArray(b.rows)) throw new Error('Tabla inválida');
+        conBloqueo_(() => guardar_(b.table, b.rows));
+        return json_({ ok: true });
+      case 'del':
+        if (!TABLAS[b.table] || !Array.isArray(b.ids)) throw new Error('Tabla inválida');
+        conBloqueo_(() => borrar_(b.table, b.ids));
+        return json_({ ok: true });
+      case 'batch':
+        conBloqueo_(() => (b.ops || []).forEach(op => {
+          if (!TABLAS[op.table]) throw new Error('Tabla inválida');
+          if (op.del) borrar_(op.table, op.del); else guardar_(op.table, op.rows || []);
+        }));
+        return json_({ ok: true });
+      case 'sync':
+        return json_({ ok: true, result: sincronizar() });
+      case 'pdf':
+        return json_({ ok: true, data: pdfEstado_(b.id) });
+      default:
+        throw new Error('Acción desconocida');
+    }
+  } catch (err) {
+    return json_({ ok: false, error: String((err && err.message) || err) });
+  }
+}
+
+function json_(o) {
+  return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON);
+}
+
+function conBloqueo_(fn) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(25000);
+  try { return fn(); } finally { lock.releaseLock(); }
+}
+
+/* ======================= Hoja de cálculo ======================= */
+
+function hoja_(nombre) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  let sh = ss.getSheetByName(nombre);
+  if (!sh) {
+    sh = ss.insertSheet(nombre);
+    const h = TABLAS[nombre];
+    sh.getRange(1, 1, 1, h.length).setValues([h]).setFontWeight('bold');
+    sh.setFrozenRows(1);
+    sh.getRange(1, 1, sh.getMaxRows(), h.length).setNumberFormat('@');
+  }
+  return sh;
+}
+
+function encabezados_(sh) {
+  return sh.getRange(1, 1, 1, Math.max(1, sh.getLastColumn())).getValues()[0].map(String);
+}
+
+function decodificar_(k, v) {
+  if (v === '' || v === null || v === undefined) return undefined;
+  if (NUMEROS.has(k)) { const n = Number(v); return isNaN(n) ? undefined : n; }
+  if (BOOLEANOS.has(k)) return v === true || v === 'TRUE' || v === 'true' || v === '1';
+  if (JSONS.has(k)) { try { return JSON.parse(v); } catch (e) { return undefined; } }
+  if (v instanceof Date) return Utilities.formatDate(v, 'America/Santiago', 'yyyy-MM-dd');
+  return String(v);
+}
+
+function codificar_(v) {
+  if (v === null || v === undefined) return '';
+  if (typeof v === 'boolean') return v ? 'TRUE' : '';
+  if (typeof v === 'object') return JSON.stringify(v);
+  return String(v);
+}
+
+function leer_(nombre) {
+  const sh = hoja_(nombre);
+  const n = sh.getLastRow();
+  if (n < 2) return [];
+  const h = encabezados_(sh);
+  return sh.getRange(2, 1, n - 1, h.length).getValues().map(r => {
+    const o = {};
+    h.forEach((k, i) => { const v = decodificar_(k, r[i]); if (v !== undefined) o[k] = v; });
+    return o;
+  }).filter(o => o.id);
+}
+
+/** Inserta o actualiza filas por id. Solo cambia los campos que vienen en cada fila. */
+function guardar_(nombre, filas) {
+  if (!filas.length) return;
+  const sh = hoja_(nombre);
+  let h = encabezados_(sh);
+  const nuevos = [...new Set(filas.flatMap(f => Object.keys(f)))].filter(k => h.indexOf(k) < 0);
+  if (nuevos.length) {
+    sh.getRange(1, h.length + 1, sh.getMaxRows(), nuevos.length).setNumberFormat('@');
+    sh.getRange(1, h.length + 1, 1, nuevos.length).setValues([nuevos]).setFontWeight('bold');
+    h = h.concat(nuevos);
+  }
+  const n = sh.getLastRow();
+  const datos = n > 1 ? sh.getRange(2, 1, n - 1, h.length).getValues() : [];
+  const pos = new Map(datos.map((r, i) => [String(r[0]), i]));
+  const agregar = [];
+  filas.forEach(f => {
+    if (!f.id) return;
+    const i = pos.get(String(f.id));
+    const fila = i === undefined ? h.map(() => '') : datos[i];
+    h.forEach((k, j) => { if (k in f) fila[j] = codificar_(f[k]); });
+    if (i === undefined) { pos.set(String(f.id), datos.length + agregar.length); agregar.push(fila); }
+  });
+  if (datos.length) sh.getRange(2, 1, datos.length, h.length).setValues(datos);
+  if (agregar.length) sh.getRange(datos.length + 2, 1, agregar.length, h.length).setNumberFormat('@').setValues(agregar);
+}
+
+function borrar_(nombre, ids) {
+  const sh = hoja_(nombre);
+  const n = sh.getLastRow();
+  if (n < 2) return;
+  const quitar = new Set(ids.map(String));
+  const h = encabezados_(sh);
+  const datos = sh.getRange(2, 1, n - 1, h.length).getValues();
+  const quedan = datos.filter(r => !quitar.has(String(r[0])));
+  sh.getRange(2, 1, n - 1, h.length).clearContent();
+  if (quedan.length) sh.getRange(2, 1, quedan.length, h.length).setValues(quedan);
+}
+
+function cargarTodo_() {
+  const o = {};
+  Object.keys(TABLAS).forEach(t => { o[t] = leer_(t); });
+  return o;
+}
+
+function config_(k) {
+  const f = leer_('Config').find(r => r.id === k);
+  return f ? f.value : '';
+}
+
+function setConfig_(k, v) {
+  guardar_('Config', [{ id: k, value: v }]);
+}
+
+/* ======================= Categorías ======================= */
+
+function normalizar_(m) {
+  return String(m || '').toUpperCase().normalize('NFD').replace(/[̀-ͯ]/g, '')
+    .replace(/^(MERPAGO|MERCADOPAGO|MP|PAYU|DLO|SUMUP|TUU|PAYPAL|DP|HAULMER|TOKU|PAYSCAN)\s*\*\s*/, '')
+    .replace(/[^A-Z0-9]+/g, ' ').trim();
+}
+function claveRegla_(m) { return normalizar_(m).replace(/ /g, '_').slice(0, 80) || 'x'; }
+
+function adivinarCategoria_(m, cats, reglas) {
+  const r = reglas.find(x => x.id === claveRegla_(m));
+  if (r && cats.some(c => c.id === r.cat)) return r.cat;
+  const N = ' ' + normalizar_(m) + ' ';
+  const orden = cats.slice().sort((a, b) => (a.order || 0) - (b.order || 0));
+  for (const c of orden) for (const k of String(c.kw || '').split(',')) {
+    const w = normalizar_(k);
+    if (w && N.indexOf(' ' + w + ' ') >= 0) return c.id;
+  }
+  return cats.some(c => c.id === 'otros') ? 'otros' : (orden[0] || {}).id || 'otros';
+}
+
+function gastoFijo_(m, fijos) {
+  const N = ' ' + normalizar_(m) + ' ';
+  const f = fijos.find(x => { const w = normalizar_(x.match); return w && N.indexOf(' ' + w + ' ') >= 0; });
+  return f ? f.id : '';
+}
+
+/* ======================= Gmail ======================= */
+
+const RX_COMPRA = /Transacci[oó]n por\s*(US\$|USD|\$)\s*([\d.,]+?)\.?\s+se realiz[oó] una compra.*?Tarjeta de Cr[eé]dito[^*]*\*{4}(\d{4}) en (.+?)\s*,\s*el (\d{2})-(\d{2})-(\d{4}) a las (\d{2}:\d{2})/i;
+
+function listarMensajes_(q, max) {
+  const ids = [];
+  let token;
+  do {
+    const r = Gmail.Users.Messages.list('me', { q: q, maxResults: 100, pageToken: token });
+    (r.messages || []).forEach(m => ids.push(m.id));
+    token = r.nextPageToken;
+  } while (token && ids.length < (max || 500));
+  return ids;
+}
+
+/** Trae compras nuevas (IFTTT) y estados de cuenta nuevos desde Gmail. Corre cada 15 minutos. */
+function sincronizar() {
+  return conBloqueo_(() => {
+    const movs = leer_('Movimientos');
+    const cats = leer_('Categorias');
+    const reglas = leer_('Reglas');
+    const fijos = leer_('Fijos');
+    const usd = Number(config_('usd')) || 950;
+
+    // 1) Compras notificadas por IFTTT
+    const mids = new Set(movs.map(m => m.mid).filter(Boolean));
+    const claves = new Set(movs.map(m => [m.date, m.time || '', m.amount, m.card || ''].join('|')));
+    const nuevos = [];
+    listarMensajes_('from:action@ifttt.com subject:"Santander CL" newer_than:45d', 600).forEach(id => {
+      if (mids.has(id)) return;
+      const msg = Gmail.Users.Messages.get('me', id, { format: 'minimal' });
+      const m = RX_COMPRA.exec(msg.snippet || '');
+      if (!m) return;
+      const esUsd = /US/.test(m[1]);
+      let monto = esUsd ? Number(m[2].replace(/\./g, '').replace(',', '.')) : Number(m[2].replace(/[.,]/g, ''));
+      if (!monto) return;
+      const t = {
+        id: 'g' + id, mid: id, src: 'ifttt', date: `${m[7]}-${m[6]}-${m[5]}`, time: m[8], card: m[3],
+        merchant: m[4].replace(/\s+/g, ' ').trim(), amount: esUsd ? Math.round(monto * usd) : monto,
+        usd: esUsd ? monto : '', cuotas: 1, created: Date.now()
+      };
+      const clave = [t.date, t.time, t.amount, t.card].join('|');
+      if (claves.has(clave)) return;
+      // Si el estado de cuenta ya trajo esta compra (sin hora), no la repitas
+      if (movs.some(x => x.src === 'estado' && x.date === t.date && Number(x.amount) === t.amount && (x.card || '') === t.card)) return;
+      claves.add(clave);
+      t.cat = adivinarCategoria_(t.merchant, cats, reglas);
+      t.fixedId = gastoFijo_(t.merchant, fijos);
+      nuevos.push(t);
+    });
+    if (nuevos.length) guardar_('Movimientos', nuevos);
+
+    // 2) Estados de cuenta (PDF adjuntos de Santander)
+    const estados = leer_('Estados');
+    const vistos = new Set(estados.map(e => e.msgId));
+    const nuevosEst = [];
+    listarMensajes_('from:mensajeria@santander.cl has:attachment filename:pdf newer_than:400d', 200).forEach(id => {
+      if (vistos.has(id)) return;
+      const msg = Gmail.Users.Messages.get('me', id, { format: 'full' });
+      const asunto = ((msg.payload.headers || []).find(h => h.name === 'Subject') || {}).value || '';
+      if (!/tarjeta|estado de cuenta/i.test(asunto)) return;
+      partesPdf_(msg.payload).forEach((p, i) => {
+        const f = /_(\d{4})(\d{2})(\d{2})\.pdf$/i.exec(p.filename);
+        nuevosEst.push({
+          id: 'e' + id + (i ? '_' + i : ''), msgId: id, filename: p.filename, subject: asunto,
+          fecha: f ? `${f[1]}-${f[2]}-${f[3]}` : '', moneda: /internacional/i.test(asunto) ? 'USD' : 'CLP',
+          estado: 'pendiente', updated: Date.now()
+        });
+      });
+    });
+    if (nuevosEst.length) guardar_('Estados', nuevosEst);
+
+    setConfig_('lastSync', String(Date.now()));
+    return { compras: nuevos.length, estados: nuevosEst.length };
+  });
+}
+
+function partesPdf_(payload) {
+  const out = [];
+  (function walk(p) {
+    if (!p) return;
+    if (p.filename && /\.pdf$/i.test(p.filename) && p.body && p.body.attachmentId) out.push(p);
+    (p.parts || []).forEach(walk);
+  })(payload);
+  return out;
+}
+
+/** Devuelve el PDF de un estado de cuenta en base64 (se abre y lee en el teléfono). */
+function pdfEstado_(id) {
+  const e = leer_('Estados').find(x => x.id === id);
+  if (!e || !e.msgId) throw new Error('Estado de cuenta no encontrado');
+  const msg = Gmail.Users.Messages.get('me', e.msgId, { format: 'full' });
+  const p = partesPdf_(msg.payload).find(x => x.filename === e.filename) || partesPdf_(msg.payload)[0];
+  if (!p) throw new Error('El correo ya no tiene el PDF');
+  const att = Gmail.Users.Messages.Attachments.get('me', e.msgId, p.body.attachmentId);
+  return String(att.data).replace(/-/g, '+').replace(/_/g, '/');
+}
+
+/* ======================= Ciclos y alertas ======================= */
+
+const pad_ = n => String(n).padStart(2, '0');
+const mesIdx_ = s => { const p = String(s).split('-').map(Number); return p[0] * 12 + p[1] - 1; };
+const diasMes_ = (y, m) => new Date(y, m, 0).getDate();
+
+function ciclos_(estados) {
+  const conocidos = new Map();
+  estados.slice().sort((a, b) => String(a.hasta || '').localeCompare(String(b.hasta || '')))
+    .forEach(e => [e.desde, e.hasta, e.proxHasta].forEach(d => { if (d) conocidos.set(mesIdx_(d), d); }));
+  const ult = [...conocidos.values()].sort().pop();
+  const dia = ult ? Number(ult.slice(8, 10)) : (Number(config_('closeDay')) || 24);
+  const cierre = i => conocidos.get(i) || (() => { const y = Math.floor(i / 12), m = i % 12 + 1; return `${y}-${pad_(m)}-${pad_(Math.min(dia, diasMes_(y, m)))}`; })();
+  const cicloDe = d => { let i = mesIdx_(d); if (d >= cierre(i)) i++; else if (d < cierre(i - 1)) i--; return i; };
+  return { cierre, cicloDe };
+}
+
+function cargo_(t, i, C) {
+  if (t.ignore || t.hidden) return 0;
+  const n = Math.max(1, Number(t.cuotas) || 1);
+  const base = t.cyc ? mesIdx_(t.cyc) : C.cicloDe(t.date);
+  if (n === 1) return base === i ? Number(t.amount) || 0 : 0;
+  const ini = t.ini ? mesIdx_(t.ini) : base + (Number(t.defer) || 0);
+  const k = i - ini;
+  return k >= 0 && k < n ? (Number(t.cuotaVal) || Number(t.amount) / n) : 0;
+}
+
+/** Revisa el ciclo actual y avisa por correo al pasar el 80% y el 100% de cada límite. Corre a diario. */
+function alertas() {
+  const d = cargarTodo_();
+  const C = ciclos_(d.Estados);
+  const hoy = Utilities.formatDate(new Date(), 'America/Santiago', 'yyyy-MM-dd');
+  const i = C.cicloDe(hoy);
+  const gasto = {};
+  let total = 0;
+  d.Movimientos.forEach(t => { const v = cargo_(t, i, C); if (v) { gasto[t.cat] = (gasto[t.cat] || 0) + v; total += v; } });
+  const enviados = JSON.parse(config_('alertasEnviadas') || '{}');
+  const avisos = [];
+  d.Categorias.forEach(c => {
+    const lim = Number(c.limit) || 0;
+    if (!lim) return;
+    const v = gasto[c.id] || 0, p = v / lim;
+    const nivel = p > 1 ? 100 : p >= 0.8 ? 80 : 0;
+    const k = i + '|' + c.id;
+    if (nivel && (enviados[k] || 0) < nivel) {
+      enviados[k] = nivel;
+      avisos.push(nivel === 100
+        ? `⚠️ ${c.name}: te pasaste por ${clp_(v - lim)} (${clp_(v)} de ${clp_(lim)})`
+        : `${c.name}: llevas el ${Math.round(p * 100)}% (quedan ${clp_(lim - v)} de ${clp_(lim)})`);
+    }
+  });
+  if (!avisos.length) return;
+  const presupuesto = d.Categorias.reduce((a, c) => a + (Number(c.limit) || 0), 0);
+  const cierre = C.cierre(i);
+  const cuerpo = avisos.join('\n') + `\n\nTotal del ciclo: ${clp_(total)}` + (presupuesto ? ` de ${clp_(presupuesto)}` : '') +
+    `\nEl ciclo cierra el ${cierre.split('-').reverse().join('-')}.\n\nAbre la app para ver el detalle.`;
+  const para = String(config_('alertEmails') || Session.getEffectiveUser().getEmail());
+  MailApp.sendEmail(para, 'Gastos TC: alerta de presupuesto', cuerpo);
+  setConfig_('alertasEnviadas', JSON.stringify(enviados));
+}
+
+function clp_(n) {
+  return (n < 0 ? '-$' : '$') + Math.round(Math.abs(n)).toString().replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+}

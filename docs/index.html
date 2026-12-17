@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#101316">
+<meta name="description" content="Control de gastos de la tarjeta de crédito por ciclo de facturación.">
+<title>Gastos TC</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@500;600;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+<header>
+ <div class="wrap bar">
+  <div class="brand"><i></i>Gastos TC</div>
+  <div class="cyc"><button id="cprev" aria-label="Ciclo anterior">‹</button><b id="clabel">…</b><button id="cnext" aria-label="Ciclo siguiente">›</button></div>
+  <button class="btn" id="syncbtn" title="Traer compras y estados de cuenta nuevos"><span class="spin"></span><span class="lbl">Sincronizar</span></button>
+ </div>
+ <div class="wrap"><nav class="tabs" id="tabs">
+  <a href="#resumen">Resumen</a><a href="#movimientos">Movimientos</a><a href="#cuotas">Cuotas</a><a href="#estados">Estados de cuenta</a><a href="#fijos">Gastos fijos</a><a href="#ajustes">Ajustes</a>
+ </nav></div>
+</header>
+
+<main class="wrap">
+ <div id="banner"></div>
+
+ <section class="view" id="v-setup">
+  <div class="card setup">
+   <h2>Conectar la app</h2>
+   <p class="sub">Pega la dirección del servidor (la aplicación web de Google Apps Script) y la clave de la app. Si alguien te compartió un enlace de configuración, ábrelo y esto se llena solo.</p>
+   <form id="setupform">
+    <label>Dirección del servidor<input class="f" id="su-url" type="url" required placeholder="https://script.google.com/macros/s/…/exec" autocomplete="off"></label>
+    <label>Clave de la app<input class="f" id="su-key" required autocomplete="off"></label>
+    <label>Tu nombre<input class="f" id="su-name" placeholder="Ej: Luis" autocomplete="given-name"></label>
+    <div class="acts"><button class="btn dark" type="submit">Conectar</button></div>
+   </form>
+  </div>
+ </section>
+
+ <section class="view" id="v-resumen">
+  <div class="hero">
+   <div class="card read">
+    <div class="sub" id="crange"></div>
+    <div class="ringbox"><svg class="ring" id="ring" viewBox="0 0 160 160"></svg>
+     <div><div class="sub">Gastado en el ciclo</div><div class="big" id="spent">$0</div><div class="sub" id="ofbudget"></div></div>
+    </div>
+    <div class="kpis" id="kpis"></div>
+    <div id="pace"></div>
+   </div>
+   <div class="card">
+    <div class="head"><h2>Por categoría</h2><span class="sub">Toca una para ver sus compras</span></div>
+    <div class="strips" id="strips"></div>
+   </div>
+  </div>
+  <div class="card">
+   <div class="head"><h2>Ritmo de gasto del ciclo</h2><span class="sub" id="burns"></span></div>
+   <div id="burn" class="chart"></div>
+  </div>
+  <div class="g2">
+   <div class="card"><div class="head"><h2>Último estado de cuenta</h2><a href="#estados" class="sub">Ver todos</a></div><div id="laststmt"></div></div>
+   <div class="card"><div class="head"><h2>Últimos ciclos</h2><span class="sub">Línea roja: presupuesto</span></div><div class="bars" id="hist"></div></div>
+  </div>
+  <div class="g2">
+   <div class="card"><div class="head"><h2>Dónde más se gasta</h2><span class="sub">Comercios del ciclo</span></div><div class="bars" id="top"></div></div>
+   <div class="card"><div class="head"><h2>Por tarjeta</h2></div><div class="bars" id="bycard"></div></div>
+  </div>
+ </section>
+
+ <section class="view" id="v-movimientos">
+  <div class="card">
+   <div class="tools">
+    <input id="q" type="search" placeholder="Buscar comercio o nota (en todos los ciclos)" aria-label="Buscar">
+    <select id="fcat" aria-label="Filtrar por categoría"><option value="">Todas las categorías</option></select>
+    <button class="btn dark" id="addtx">+ Agregar gasto</button>
+   </div>
+   <p class="sub" id="movsum" style="margin-top:12px"></p>
+   <div class="list" id="movs"></div>
+  </div>
+ </section>
+
+ <section class="view" id="v-cuotas">
+  <div class="hero">
+   <div class="card read">
+    <div class="sub">Cuotas que se cobran en este ciclo</div>
+    <div class="big" id="cuothis">$0</div>
+    <div class="kpis" id="cuokpi"></div>
+    <button class="btn dark" id="addcuo">+ Registrar compra en cuotas</button>
+   </div>
+   <div class="card"><div class="head"><h2>Compromiso de los próximos 12 ciclos</h2></div><div class="bars" id="fut"></div><p class="sub" id="futbank" style="margin-top:10px"></p></div>
+  </div>
+  <div class="card"><div class="head"><h2>Compras en cuotas activas</h2><span class="sub">Toca una para editarla</span></div><div class="list" id="cuolist"></div></div>
+ </section>
+
+ <section class="view" id="v-estados">
+  <div class="card">
+   <div class="head"><h2>Estados de cuenta</h2>
+    <label class="btn dark" for="pdfup" style="cursor:pointer">Subir PDF</label><input id="pdfup" type="file" accept="application/pdf" hidden>
+   </div>
+   <p class="sub" style="margin-bottom:12px">Llegan solos desde tu Gmail. La app los abre en este teléfono con la clave que guardaste en Ajustes, completa las compras que faltan, actualiza las cuotas y ajusta las fechas de facturación.</p>
+   <div class="list" id="stmts"></div>
+  </div>
+ </section>
+
+ <section class="view" id="v-fijos">
+  <div class="card">
+   <div class="head"><h2>Gastos fijos del mes</h2><button class="btn dark" id="addfix">+ Nuevo gasto fijo</button></div>
+   <p class="sub" style="margin-bottom:12px">Dividendo, Isapre, colegio, cuentas… Lo pendiente se descuenta de lo que te queda en el ciclo.</p>
+   <div class="ctable" id="fixlist"></div>
+  </div>
+ </section>
+
+ <section class="view" id="v-ajustes">
+  <div class="g2">
+   <div class="card">
+    <h2 style="margin-bottom:12px">Este teléfono</h2>
+    <form id="devform" class="form">
+     <label>Tu nombre<input class="f" id="dv-name"></label>
+     <label>Clave de los PDF del banco<input class="f" id="dv-pdfpass" type="password" autocomplete="off" placeholder="RUT sin guion ni dígito verificador"></label>
+     <p class="sub">La clave de los PDF se guarda solo en este teléfono. No se envía al servidor ni a GitHub.</p>
+     <div class="acts"><button class="btn dark" type="submit">Guardar</button></div>
+    </form>
+    <h2 style="margin:20px 0 8px">Compartir</h2>
+    <p class="sub">Envía este enlace por un canal privado (WhatsApp directo, por ejemplo). Quien lo abra queda conectado a tus datos.</p>
+    <div class="acts" style="justify-content:flex-start"><button class="btn" id="copylink">Copiar enlace de configuración</button><button class="btn red" id="logout">Desconectar este teléfono</button></div>
+   </div>
+   <div class="card">
+    <h2 style="margin-bottom:12px">Tarjeta y alertas</h2>
+    <form id="cfgform" class="form">
+     <label>Día de facturación aproximado<select class="f" id="cfg-close"></select></label>
+     <p class="sub">Se usa solo hasta que llegue un estado de cuenta; después la app toma las fechas exactas del banco.</p>
+     <label>Valor dólar para compras en USD<input class="f" id="cfg-usd" type="number" min="1" step="1"></label>
+     <label>Correos para alertas (separados por coma)<input class="f" id="cfg-mails" type="text" inputmode="email"></label>
+     <div id="cfg-cards" class="form"></div>
+     <div class="acts"><button class="btn dark" type="submit">Guardar ajustes</button></div>
+    </form>
+    <p class="sub" id="lastsync" style="margin-top:10px"></p>
+   </div>
+  </div>
+  <div class="card">
+   <div class="head"><h2>Categorías y límites</h2><button class="btn dark" id="addcat">+ Nueva categoría</button></div>
+   <p class="sub" style="margin-bottom:12px">Las palabras clave clasifican solas las compras nuevas. Si cambias la categoría de una compra, la app recuerda ese comercio.</p>
+   <div class="ctable" id="catlist"></div>
+  </div>
+  <div class="card">
+   <div class="head"><h2>Exportar</h2></div>
+   <button class="btn" id="copycsv">Copiar movimientos del ciclo (CSV)</button>
+  </div>
+ </section>
+</main>
+
+<button class="fab" id="fab" aria-label="Agregar gasto">+</button>
+<div class="toast" id="toast" role="status"></div>
+
+<dialog id="dtx"><form id="ftx">
+ <h2 id="dtx-t">Nuevo gasto</h2>
+ <div class="f2"><label>Fecha<input class="f" id="tx-date" type="date" required></label><label>Monto total ($)<input class="f" id="tx-amount" type="number" step="1" required inputmode="numeric"></label></div>
+ <label>Comercio / descripción<input class="f" id="tx-merchant" required></label>
+ <label>Categoría<select class="f" id="tx-cat"></select></label>
+ <div class="f2"><label>N° de cuotas<input class="f" id="tx-cuotas" type="number" min="1" max="60" value="1"></label><label>Valor cuota (si tiene interés)<input class="f" id="tx-cval" type="number" min="0" placeholder="Automático"></label></div>
+ <div class="f2"><label>Primera cuota<select class="f" id="tx-defer"><option value="0">En el ciclo de la compra</option><option value="1">Ciclo siguiente</option><option value="2">En 2 ciclos</option><option value="3">En 3 ciclos</option></select></label><label>Gasto fijo asociado<select class="f" id="tx-fixed"></select></label></div>
+ <label>Nota<input class="f" id="tx-note"></label>
+ <label class="ck"><input type="checkbox" id="tx-remember">Recordar esta categoría para este comercio</label>
+ <label class="ck"><input type="checkbox" id="tx-ignore">No contar este movimiento (reverso, duplicado…)</label>
+ <p class="sub" id="tx-info"></p>
+ <div class="acts"><button type="button" class="btn red sp" id="tx-del">Eliminar</button><button type="button" class="btn" data-close>Cancelar</button><button class="btn dark" type="submit">Guardar</button></div>
+</form></dialog>
+
+<dialog id="dcat"><form id="fcatf">
+ <h2 id="dcat-t">Categoría</h2>
+ <label>Nombre<input class="f" id="cat-name" required></label>
+ <label>Límite por ciclo ($, 0 = sin límite)<input class="f" id="cat-limit" type="number" min="0" step="1000"></label>
+ <div><div class="lab">Color</div><div class="sw" id="cat-sw"></div></div>
+ <label>Palabras clave (separadas por coma)<textarea class="f" id="cat-kw" placeholder="COPEC, SHELL"></textarea></label>
+ <div class="acts"><button type="button" class="btn red sp" id="cat-del">Eliminar</button><button type="button" class="btn" data-close>Cancelar</button><button class="btn dark" type="submit">Guardar</button></div>
+</form></dialog>
+
+<dialog id="dfix"><form id="ffix">
+ <h2 id="dfix-t">Gasto fijo</h2>
+ <label>Nombre<input class="f" id="fix-name" required placeholder="Dividendo"></label>
+ <div class="f2"><label>Monto mensual ($)<input class="f" id="fix-amount" type="number" min="0" step="1" required></label><label>Día de pago<input class="f" id="fix-day" type="number" min="1" max="31" value="5"></label></div>
+ <label>Categoría<select class="f" id="fix-cat"></select></label>
+ <label>Palabra para reconocerlo en la tarjeta (opcional)<input class="f" id="fix-match" placeholder="NETFLIX"></label>
+ <div class="acts"><button type="button" class="btn red sp" id="fix-del">Eliminar</button><button type="button" class="btn" data-close>Cancelar</button><button class="btn dark" type="submit">Guardar</button></div>
+</form></dialog>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js" defer></script>
+<script src="js/statement.js" defer></script>
+<script src="js/app.js" defer></script>
+</body>
+</html>

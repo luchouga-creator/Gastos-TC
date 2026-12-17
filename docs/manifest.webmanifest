@@ -1,0 +1,16 @@
+{
+  "name": "Gastos TC",
+  "short_name": "Gastos TC",
+  "description": "Control de gastos de la tarjeta de crédito por ciclo de facturación.",
+  "lang": "es-CL",
+  "start_url": "./#resumen",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#f3f5f7",
+  "theme_color": "#101316",
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}
