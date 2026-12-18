@@ -389,8 +389,14 @@ async function readStatement(e) {
 }
 
 /** Cruza el estado de cuenta con los movimientos: marca los que ya estaban, agrega los que faltan y actualiza las cuotas. */
-function reconcile(id, r, extra) {
+function reconcile(id0, r, extra) {
   const ci = mi(r.hasta), cycKey = mk(ci);
+  // El mismo estado de cuenta puede llegar dos veces (desde Gmail y subido a mano): se unen en uno solo.
+  const group = [S.estados.get(id0) || { id: id0 }].concat([...S.estados.values()].filter(x => x.id != id0 && x.moneda != 'USD' &&
+    (x.hasta == r.hasta || (!x.hasta && x.fecha == r.hasta)) && (!x.tarjeta || !r.tarjeta || x.tarjeta == r.tarjeta)));
+  const keepE = group.find(x => x.estado == 'procesado') || group.find(x => x.msgId) || group[0];
+  const id = keepE.id, mine = new Set(group.map(x => x.id));
+  const meta = group.find(x => x.msgId) || {};
   const pool = [...S.all.values()], used = new Set(), rows = [];
   let nuevas = 0, conc = 0, cuo = 0;
   const near = (a, b) => Math.abs(dd(pd(a), pd(b))) <= 2;
@@ -406,14 +412,15 @@ function reconcile(id, r, extra) {
       else { rows.push(Object.assign({ id: sid, date: mv.date, merchant: mv.desc, card: mv.card, src: 'estado', cat: guessCat(mv.desc), created: Date.now() }, upd)); nuevas++; }
       cuo++;
     } else {
-      const ok = t => !used.has(t.id) && ncuo(t) == 1 && sameCard(t, mv.card) && +t.amount === mv.monto && (!t.stmt || t.stmt == id);
+      const ok = t => !used.has(t.id) && ncuo(t) == 1 && sameCard(t, mv.card) && +t.amount === mv.monto && (!t.stmt || mine.has(t.stmt));
       const t = S.all.get(sid) || pool.find(t => ok(t) && t.date == mv.date) || pool.find(t => ok(t) && near(t.date, mv.date));
       if (t) { used.add(t.id); if (t.cyc != cycKey || t.stmt != id) rows.push({ id: t.id, cyc: cycKey, stmt: id }); if (t.id != sid) conc++; }
       else { rows.push({ id: sid, date: mv.date, merchant: mv.desc, amount: mv.monto, card: mv.card, src: 'estado', cyc: cycKey, stmt: id, cat: guessCat(mv.desc), fixedId: matchFixed(mv.desc) || '', cuotas: 1, note: mv.cargo ? 'Cargo o abono del estado de cuenta' : '', created: Date.now() }); nuevas++; }
     }
   });
-  const est = Object.assign({ id, estado: 'procesado', fecha: r.fecha, desde: r.desde, hasta: r.hasta, proxDesde: r.proxDesde, proxHasta: r.proxHasta, pagarHasta: r.pagarHasta, total: r.total, minimo: r.minimo, cupo: r.cupo, cupoUsado: r.cupoUsado, saldoCuotas: r.saldoCuotas, vencimientos: r.vencimientos || [], tarjeta: r.tarjeta, moneda: r.moneda, resumen: { movs: all.length, nuevas, conciliadas: conc, cuotas: cuo }, updated: Date.now() }, extra || {});
-  save([{ table: 'Movimientos', rows }, { table: 'Estados', rows: [est] }]);
+  const est = Object.assign({ id, estado: 'procesado', fecha: r.fecha, desde: r.desde, hasta: r.hasta, proxDesde: r.proxDesde, proxHasta: r.proxHasta, pagarHasta: r.pagarHasta, total: r.total, minimo: r.minimo, cupo: r.cupo, cupoUsado: r.cupoUsado, saldoCuotas: r.saldoCuotas, vencimientos: r.vencimientos || [], tarjeta: r.tarjeta, moneda: r.moneda, resumen: (nuevas || !keepE.resumen) ? { movs: all.length, nuevas, conciliadas: conc, cuotas: cuo } : keepE.resumen, updated: Date.now() },
+    meta.msgId ? { msgId: meta.msgId, filename: meta.filename, subject: meta.subject } : (id == id0 ? extra || {} : {}));
+  save([{ table: 'Movimientos', rows }, { table: 'Estados', rows: [est] }, { table: 'Estados', del: [...mine].filter(x => x != id && S.estados.has(x)) }]);
   return est;
 }
 
