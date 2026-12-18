@@ -1,6 +1,6 @@
 /* Service worker: guarda la app para que abra rápido y sin conexión.
    Los datos no pasan por aquí (van directo al servidor de Google). */
-const VERSION = 'gtc-v1';
+const VERSION = 'gtc-v2';
 const SHELL = ['./', './index.html', './css/app.css', './js/app.js', './js/statement.js', './manifest.webmanifest', './icons/icon-192.png',
   'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js', 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js'];
 
@@ -17,6 +17,6 @@ self.addEventListener('fetch', e => {
   // Archivos propios: primero la red (para recibir actualizaciones), si falla el caché.
   // Librerías y fuentes: primero el caché.
   e.respondWith(own
-    ? fetch(e.request).then(r => { const c = r.clone(); caches.open(VERSION).then(x => x.put(e.request, c)); return r; }).catch(() => caches.match(e.request, { ignoreSearch: true }))
+    ? fetch(e.request, { cache: 'no-cache' }).then(r => { const c = r.clone(); caches.open(VERSION).then(x => x.put(e.request, c)); return r; }).catch(() => caches.match(e.request, { ignoreSearch: true }))
     : caches.match(e.request).then(m => m || fetch(e.request).then(r => { const c = r.clone(); caches.open(VERSION).then(x => x.put(e.request, c)); return r; })));
 });
