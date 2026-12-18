@@ -341,7 +341,9 @@ function pdfEstado_(id) {
   const p = partesPdf_(msg.payload).find(x => x.filename === e.filename) || partesPdf_(msg.payload)[0];
   if (!p) throw new Error('El correo ya no tiene el PDF');
   const att = Gmail.Users.Messages.Attachments.get('me', e.msgId, p.body.attachmentId);
-  return String(att.data).replace(/-/g, '+').replace(/_/g, '/');
+  // El servicio avanzado de Gmail entrega los bytes del adjunto (no texto): se pasan a base64 normal.
+  const d = att.data;
+  return typeof d === 'string' ? d.replace(/-/g, '+').replace(/_/g, '/') : Utilities.base64Encode(d);
 }
 
 /* ======================= Ciclos y alertas ======================= */

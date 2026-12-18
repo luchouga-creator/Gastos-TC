@@ -378,7 +378,16 @@ function renderAjustes() {
 }
 
 /* ---------- estados de cuenta ---------- */
-function b64bytes(b64) { const s = atob(b64); const u = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i); return u; }
+/** Convierte el PDF que entrega el servidor en bytes. Acepta base64 (normal o "url") y también la lista de
+    números separados por coma que produce el servicio de Gmail de Apps Script. */
+function b64bytes(data) {
+  if (Array.isArray(data)) return Uint8Array.from(data, n => n & 255);
+  const t = String(data || '').trim();
+  if (/^-?\d+(,-?\d+)*$/.test(t)) return Uint8Array.from(t.split(','), n => +n & 255);
+  let b = t.replace(/\s+/g, '').replace(/-/g, '+').replace(/_/g, '/').replace(/=+$/, '');
+  b += '==='.slice((b.length + 3) % 4);
+  const s = atob(b); const u = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i); return u;
+}
 if (window.pdfjsLib) pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
 
 async function readStatement(e) {
@@ -450,7 +459,7 @@ function reconcile(id0, r, extra) {
 async function autoRead() {
   if (S.reading || !LS.get('pdfpass', '')) return;
   // Cada estado de cuenta se intenta una sola vez por sesión: si falla, queda marcado y no se repite en bucle.
-  const pend = [...S.estados.values()].filter(e => (e.estado == 'pendiente' || e.estado == 'omitido') && e.msgId && !S.tried.has(e.id)).sort((a, b) => String(a.fecha).localeCompare(String(b.fecha)));
+  const pend = [...S.estados.values()].filter(e => (e.estado == 'pendiente' || e.estado == 'omitido' || (e.estado == 'error' && /atob|decoded/i.test(e.nota || ''))) && e.msgId && !S.tried.has(e.id)).sort((a, b) => String(a.fecha).localeCompare(String(b.fecha)));
   if (!pend.length) return;
   let ok = 0, bad = 0;
   for (let i = 0; i < pend.length; i++) {
