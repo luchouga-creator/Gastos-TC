@@ -21,7 +21,7 @@
   <button class="btn" id="syncbtn" title="Traer compras y estados de cuenta nuevos"><span class="spin"></span><span class="lbl">Sincronizar</span></button>
  </div>
  <div class="wrap"><nav class="tabs" id="tabs">
-  <a href="#resumen">Resumen</a><a href="#movimientos">Movimientos</a><a href="#cuotas">Cuotas</a><a href="#estados">Estados de cuenta</a><a href="#fijos">Gastos fijos</a><a href="#ajustes">Ajustes</a>
+  <a href="#resumen">Resumen</a><a href="#movimientos">Movimientos</a><a href="#cuenta">Cuenta</a><a href="#cuotas">Cuotas</a><a href="#estados">Estados de cuenta</a><a href="#fijos">Gastos fijos</a><a href="#ajustes">Ajustes</a>
  </nav></div>
 </header>
 
@@ -66,7 +66,7 @@
   </div>
   <div class="g2">
    <div class="card"><div class="head"><h2>Dónde más se gasta</h2><span class="sub">Comercios del ciclo</span></div><div class="bars" id="top"></div></div>
-   <div class="card"><div class="head"><h2>Por tarjeta</h2></div><div class="bars" id="bycard"></div></div>
+   <div class="card"><div class="head"><h2>Por tarjeta o cuenta</h2></div><div class="bars" id="bycard"></div></div>
   </div>
  </section>
 
@@ -80,6 +80,22 @@
    </div>
    <p class="sub" id="movsum" style="margin-top:12px"></p>
    <div class="list" id="movs"></div>
+  </div>
+ </section>
+
+ <section class="view" id="v-cuenta">
+  <div class="hero">
+   <div class="card read">
+    <div id="ctasaldo"></div>
+    <div class="kpis" id="ctakpi" style="margin-top:14px"></div>
+    <div id="ctanote"></div>
+   </div>
+   <div class="card"><div class="head"><h2>Ingresos y gastos por ciclo</h2><span class="sub"><span style="color:var(--ok)">Verde: ingresos</span> · Negro: gasto total</span></div><div class="bars" id="ctahist"></div></div>
+  </div>
+  <div class="card">
+   <div class="head"><h2>Movimientos de la cuenta</h2><button class="btn" data-goimp="1">Subir cartola</button></div>
+   <p class="sub" style="margin-bottom:12px">Los gastos de la cuenta suman en las mismas categorías que las tarjetas. Los pagos de tarjetas y los traspasos entre tus cuentas no se cuentan, para no sumar dos veces. Toca uno para cambiarlo.</p>
+   <div class="list" id="ctalist"></div>
   </div>
  </section>
 
@@ -191,7 +207,8 @@
 
 <dialog id="dimp"><form id="fimp">
  <h2>Importar movimientos</h2>
- <p class="sub">Copia de la web del banco los movimientos no facturados (selecciona la tabla y Ctrl+C) y pégalos aquí. Las compras que ya están en la app no se repiten.</p>
+ <p class="sub">Copia de la web del banco los movimientos no facturados de una tarjeta (selecciona la tabla y Ctrl+C) y pégalos aquí, o sube la cartola de la cuenta corriente en Excel. Lo que ya está en la app no se repite.</p>
+ <label>Cartola de la cuenta (Excel o archivo .dat del banco)<input class="f" id="imp-file" type="file" accept=".xlsx,.csv,.txt,.dat"></label>
  <label>Tarjeta<select class="f" id="imp-card"></select></label>
  <label>Movimientos copiados<textarea class="f" id="imp-text" rows="9" placeholder="17/12/2026   STARKEN   -$21.760" style="font:13px/1.4 ui-monospace,monospace;resize:vertical"></textarea></label>
  <div id="imp-sum" class="sub" style="min-height:2.6em"></div>

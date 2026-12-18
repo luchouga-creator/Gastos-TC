@@ -130,7 +130,7 @@ const base = t => t.cyc ? mi(t.cyc) : cycleOf(t.date);
 const c0 = t => t.ini ? mi(t.ini) : base(t) + (+t.defer || 0);
 const cval = t => ncuo(t) == 1 ? +t.amount : (+t.cuotaVal || +t.amount / ncuo(t));
 function charge(t, i) {
-  if (t.ignore || t.hidden || !t.date) return 0;
+  if (t.ignore || t.hidden || !t.date || t.tipo == 'ingreso') return 0;
   if (ncuo(t) == 1) return base(t) == i ? +t.amount || 0 : 0;
   const k = i - c0(t);
   return k >= 0 && k < ncuo(t) ? cval(t) : 0;
@@ -143,7 +143,9 @@ const cards = () => { try { return JSON.parse(S.cfg.cards || '{}'); } catch (e) 
 const usdRate = () => +S.cfg.usd || 950;
 const BANCO = { santander: 'Santander', cencosud: 'Cencosud Scotiabank', scotiabank: 'Visa Scotiabank', cmr: 'CMR Falabella' };
 const cardBank = c => { for (const e of S.estados.values()) if (e.tarjeta == c && e.banco) return BANCO[e.banco]; return ''; };
-const cardName = c => c ? (cards()[c] || (cardBank(c) ? cardBank(c) + ' ••' + c : 'Tarjeta ••' + c)) : '';
+const isCta = c => /^cta/.test(c || '');
+const ctaBank = c => { try { return JSON.parse(S.cfg['saldo_' + c] || '{}').banco || ''; } catch (e) { return ''; } };
+const cardName = c => c ? (cards()[c] || (isCta(c) ? 'Cuenta corriente ' + (ctaBank(c) ? ctaBank(c) + ' ' : '') + '••' + c.slice(3) : cardBank(c) ? cardBank(c) + ' ••' + c : 'Tarjeta ••' + c)) : '';
 
 function norm(m) {
   return String(m || '').toUpperCase().normalize('NFD').replace(/[̀-ͯ]/g, '')
@@ -171,7 +173,7 @@ function calc(ci) {
     const k = norm(t.merchant) || '—'; byM[k] = byM[k] || { n: t.merchant, v: 0 }; byM[k].v += v;
     const inCycle = ncuo(t) == 1 || c0(t) == ci && base(t) == ci;
     const di = inCycle ? Math.min(R.days - 1, Math.max(0, dd(R.start, pd(t.date)))) : 0;
-    if (!inCycle || t.fixedId) carry += v;
+    if (!inCycle || t.fixedId || t.src == 'cuenta') carry += v;
     daily[di] += v;
     if (t.fixedId && base(t) == ci) fixedPaid.add(t.fixedId);
   }
@@ -195,6 +197,7 @@ function render() {
   renderBanner();
   if (S.view == 'resumen') renderResumen(ci, C);
   if (S.view == 'movimientos') renderMovs(ci);
+  if (S.view == 'cuenta') renderCuenta(ci, C);
   if (S.view == 'cuotas') renderCuotas(ci);
   if (S.view == 'estados') renderEstados();
   if (S.view == 'fijos') renderFijos(C);
@@ -307,14 +310,15 @@ function drawBurn() {
 const roBurn = new ResizeObserver(() => drawBurn()); roBurn.observe($('#burn'));
 
 function txRow(t, ci) {
-  const c = cat(t.cat), n = ncuo(t), k = ci - c0(t) + 1;
+  const inc = t.tipo == 'ingreso', c = inc ? { name: 'Ingreso', color: 'var(--ok)' } : cat(t.cat), n = ncuo(t), k = ci - c0(t) + 1;
   const bits = [esc(c.name)];
   if (t.card) bits.push(esc(cardName(t.card))); else if (t.by) bits.push(esc(t.by));
   if (n > 1) bits.push(`<span class="chip">${k >= 1 && k <= n ? 'Cuota ' + k + '/' + n : n + ' cuotas'}</span>`);
   if (t.src == 'estado') bits.push('<span class="chip">Estado de cuenta</span>');
+  if (t.ignore && t.src == 'cuenta') bits.push('<span class="chip">No se cuenta</span>');
   if (t.note) bits.push(esc(t.note));
   const ini = (t.merchant || '?').replace(/[^A-Za-zÁÉÍÓÚÑ]/g, '').slice(0, 2).toUpperCase() || '$';
-  return `<button class="row${t.ignore ? ' off' : ''}" data-tx="${esc(t.id)}"><span class="ic" style="background:${esc(c.color)}">${esc(ini)}</span><span><span class="m">${esc(t.merchant)}</span><span class="s">${bits.join(' · ')}</span></span><span class="a">${fmt(n > 1 ? cval(t) : +t.amount)}${n > 1 ? `<span class="s" style="justify-content:flex-end">de ${fmt(+t.amount)}</span>` : ''}</span></button>`;
+  return `<button class="row${t.ignore ? ' off' : ''}" data-tx="${esc(t.id)}"><span class="ic" style="background:${esc(c.color)}">${esc(ini)}</span><span><span class="m">${esc(t.merchant)}</span><span class="s">${bits.join(' · ')}</span></span><span class="a"${inc ? ' style="color:var(--ok)"' : ''}>${inc ? '+' : ''}${fmt(n > 1 ? cval(t) : +t.amount)}${n > 1 ? `<span class="s" style="justify-content:flex-end">de ${fmt(+t.amount)}</span>` : ''}</span></button>`;
 }
 
 function renderMovs(ci) {
@@ -323,7 +327,7 @@ function renderMovs(ci) {
   L = q ? L.filter(t => norm(t.merchant + ' ' + (t.note || '')).includes(q)) : L.filter(t => ncuo(t) == 1 ? base(t) == ci : charge(Object.assign({}, t, { ignore: false }), ci) > 0);
   if (S.fcat) L = L.filter(t => t.cat == S.fcat);
   L.sort((a, b) => (b.date + (b.time || '')).localeCompare(a.date + (a.time || '')));
-  const tot = L.filter(t => !t.ignore).reduce((a, t) => a + (q ? +t.amount : charge(t, ci)), 0);
+  const tot = L.filter(t => !t.ignore && t.tipo != 'ingreso').reduce((a, t) => a + (q ? +t.amount : charge(t, ci)), 0);
   $('#movsum').textContent = `${L.length} movimiento${L.length == 1 ? '' : 's'} · ${fmt(tot)}` + (q ? ' · búsqueda en todos los ciclos' : ` · ciclo ${cycName(ci)}`);
   let h = '', last = '';
   for (const t of L.slice(0, 500)) {
@@ -331,6 +335,24 @@ function renderMovs(ci) {
     h += txRow(t, ci);
   }
   $('#movs').innerHTML = h || `<div class="empty"><h3>Sin movimientos</h3><p>Pulsa Sincronizar para traer las compras o agrega un gasto a mano.</p></div>`;
+}
+
+/** Ingresos y egresos de la cuenta corriente en el ciclo. Los egresos ya están sumados en el gasto total del ciclo. */
+function renderCuenta(ci, C) {
+  const cta = visible().filter(t => t.src == 'cuenta');
+  const A = cta.filter(t => base(t) == ci).sort((a, b) => b.date.localeCompare(a.date) || (+a.ord || 0) - (+b.ord || 0));
+  const sum = f => A.filter(f).reduce((a, t) => a + (+t.amount || 0), 0);
+  const ing = sum(t => t.tipo == 'ingreso' && !t.ignore), gas = sum(t => t.tipo != 'ingreso' && !t.ignore), exc = sum(t => t.tipo != 'ingreso' && t.ignore);
+  const accs = Object.entries(S.cfg).filter(([k]) => k.startsWith('saldo_')).map(([k, v]) => { try { return Object.assign({ c: k.slice(6) }, JSON.parse(v)); } catch (e) { return null; } }).filter(Boolean);
+  $('#ctasaldo').innerHTML = accs.length ? accs.map(a => `<div class="sub">Saldo ${esc(cardName(a.c).replace(/^Cuenta/, 'cuenta'))} al ${fds(a.fecha)}</div><div class="big">${fmt(a.saldo)}</div>`).join('') : '<div class="sub">Saldo de la cuenta</div><div class="big">—</div>';
+  $('#ctakpi').innerHTML = [['Ingresos del ciclo', fmt(ing)], ['Gastos de la cuenta', fmt(gas)], ['Gastos con tarjetas', fmt(C.spent - gas)], ['Ingresos menos gastos', fmt(ing - C.spent)]].map(([a, b]) => `<div class="kpi"><span>${a}</span><b>${b}</b></div>`).join('');
+  $('#ctanote').innerHTML = exc ? `<p class="sub" style="margin-top:10px">No se cuentan ${fmt(exc)} en pagos de tarjetas y traspasos entre tus cuentas: esas compras ya están sumadas en cada tarjeta.</p>` : '';
+  const H = []; for (let i = ci - 5; i <= ci; i++) H.push([i, cta.filter(t => t.tipo == 'ingreso' && !t.ignore && base(t) == i).reduce((a, t) => a + (+t.amount || 0), 0), calc(i).spent]);
+  const m = Math.max(1, ...H.flatMap(h => [h[1], h[2]]));
+  $('#ctahist').innerHTML = H.map(([i, a, b]) => `<div class="brow"><span>${cycShort(i)}</span><span class="t"><i style="width:${a / m * 100}%;background:var(--ok)"></i></span><b style="color:var(--ok)">${fmt(a)}</b></div><div class="brow"><span></span><span class="t"><i style="width:${b / m * 100}%"></i></span><b>${fmt(b)}</b></div>`).join('');
+  let h = '', last = '';
+  for (const t of A) { if (t.date != last) { last = t.date; const d = pd(t.date); h += `<div class="day">${DIA[d.getDay()]} ${d.getDate()} de ${MESL[d.getMonth()]}</div>`; } h += txRow(t, ci); }
+  $('#ctalist').innerHTML = h || `<div class="empty"><h3>Sin movimientos de la cuenta en este ciclo</h3><p>Descarga la cartola en Excel desde la web del banco y súbela en <b>Movimientos → Importar movimientos</b>.</p></div>`;
 }
 
 function renderCuotas(ci) {
@@ -373,7 +395,7 @@ function renderAjustes() {
   if (!S.cfgDirty) {
     sel.value = String(+S.cfg.closeDay || 24); $('#cfg-usd').value = +S.cfg.usd || 950; $('#cfg-mails').value = S.cfg.alertEmails || '';
     const cs = [...new Set(visible().map(t => t.card).filter(Boolean))].sort();
-    $('#cfg-cards').innerHTML = cs.map(c => `<label>Nombre de la tarjeta terminada en ${esc(c)}<input class="f" data-c="${esc(c)}" value="${esc(cards()[c] || '')}" placeholder="Ej: Titular, Adicional"></label>`).join('');
+    $('#cfg-cards').innerHTML = cs.map(c => `<label>Nombre de la ${isCta(c) ? 'cuenta' : 'tarjeta'} terminada en ${esc(isCta(c) ? c.slice(3) : c)}<input class="f" data-c="${esc(c)}" value="${esc(cards()[c] || '')}" placeholder="Ej: Titular, Adicional"></label>`).join('');
   }
   if (!S.devDirty) { $('#dv-name').value = LS.get('me', ''); $('#dv-pdfpass').value = LS.get('pdfpass', ''); }
   $('#lastsync').textContent = S.cfg.lastSync ? `Última revisión de Gmail en el servidor: ${new Date(+S.cfg.lastSync).toLocaleString('es-CL')} (se revisa cada 15 minutos).` : '';
@@ -487,7 +509,7 @@ async function autoRead() {
 function fillCatSelect(sel, val) { sel.innerHTML = catsSorted().map(c => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join(''); if (val) sel.value = val; }
 function openTx(t, preset) {
   S.editTx = t || null;
-  $('#dtx-t').textContent = t ? 'Editar movimiento' : 'Nuevo gasto';
+  $('#dtx-t').textContent = t ? (t.tipo == 'ingreso' ? 'Editar ingreso' : 'Editar movimiento') : 'Nuevo gasto';
   fillCatSelect($('#tx-cat'), t ? t.cat : (preset && preset.cat) || '');
   $('#tx-fixed').innerHTML = '<option value="">Ninguno</option>' + [...S.fixed.values()].map(f => `<option value="${esc(f.id)}">${esc(f.name)}</option>`).join('');
   const v = Object.assign({ date: today(), merchant: '', amount: '', cuotas: 1, cuotaVal: '', fixedId: '', note: '', ignore: false }, t || {}, preset || {});
@@ -497,7 +519,7 @@ function openTx(t, preset) {
   $('#tx-date').value = v.date; $('#tx-merchant').value = v.merchant; $('#tx-amount').value = v.amount; $('#tx-cuotas').value = v.cuotas || 1; $('#tx-cval').value = v.cuotaVal || '';
   ds2.value = String(defer); $('#tx-fixed').value = v.fixedId || ''; $('#tx-note').value = v.note || ''; $('#tx-ignore').checked = !!v.ignore; $('#tx-remember').checked = !!t;
   $('#tx-del').style.display = t ? '' : 'none'; $('#tx-del').dataset.ask = ''; $('#tx-del').textContent = 'Eliminar';
-  const src = { ifttt: 'Importado desde la notificación de Santander', estado: 'Importado desde el estado de cuenta', manual: 'Ingresado a mano', pegado: 'Importado desde los movimientos copiados del banco' };
+  const src = { ifttt: 'Importado desde la notificación de Santander', estado: 'Importado desde el estado de cuenta', manual: 'Ingresado a mano', pegado: 'Importado desde los movimientos copiados del banco', cuenta: 'Importado desde la cartola de la cuenta' };
   $('#tx-info').textContent = t ? [src[t.src] || '', t.time, t.card ? cardName(t.card) : '', t.by ? 'por ' + t.by : '', t.stmt ? 'cuadrado con el estado de cuenta' : ''].filter(Boolean).join(' · ') : '';
   if (!t && !preset) $('#tx-cat').value = guessCat('');
   $('#dtx').showModal();
@@ -608,7 +630,7 @@ $('#pdfup').addEventListener('change', async e => {
 /** Cruza los movimientos pegados con los que ya hay (IFTTT, estados de cuenta, importaciones anteriores).
     Una compra ya existe si coincide el monto, la fecha (±2 días) y la tarjeta (o alguna de las dos no la indica). */
 function planImport(movs, card) {
-  const pool = [...S.all.values()].filter(t => t.date), used = new Set(), rows = [], seen = {};
+  const pool = [...S.all.values()].filter(t => t.date && t.src != 'cuenta'), used = new Set(), rows = [], seen = {};
   let existentes = 0;
   const near = (a, b) => Math.abs(dd(pd(a), pd(b))) <= 2;
   for (const mv of movs) {
@@ -623,7 +645,86 @@ function planImport(movs, card) {
   }
   return { rows, nuevos: rows.filter(r => r.src == 'pegado'), existentes };
 }
+/* Cartola de la cuenta corriente: los pagos de tarjetas y los traspasos entre cuentas propias no se cuentan
+   (las compras ya están en cada tarjeta); los abonos son ingresos; el resto suma a las categorías del ciclo. */
+const CTA_TARJETA = /TRASPASO.*\bT\.? ?CR[EÉ]DITO|PAGO.*(TARJETA|TARJ\b|CMR|CAT ADM|CENCOSUD|SCOTIA|RIPLEY|PRESTO|VISA|MASTERCARD)|COMPRA DE DIVISAS/i;
+const CTA_PROPIA = /^TRASPASO\b.*\b(CUENTAM[AÁ]TICA|CUENTA|CTA|AHORRO|L[IÍ]NEA)/i;
+const CTA_CAT = [[/HIPOTEC/i, 'dividendo'], [/SERVIPAG|AGUAS/i, 'basicos'], [/UNIVERSIDAD/i, 'universidad'], [/COLEGIO/i, 'colegio'], [/ISAPRE|CLINICA/i, 'isapre']];
+function ctaName(d, inc) {
+  d = d.replace(/^\d{6,10}[\dK]?\s+/i, '').replace(/\s+/g, ' ').trim();
+  const t = /^TEF\s+[\dK.]+-?[\dK]?\s+(.*)$/i.exec(d);
+  if (t) return (inc ? 'Transferencia de ' : 'Transferencia a ') + t[1];
+  const m = /^TRANSF\.?(?:\s+(A|DE)\b)?\s*(.*)$/i.exec(d);
+  return !m ? d : m[2] ? (/^a$/i.test(m[1] || '') ? 'Transferencia a ' : 'Transferencia de ') + m[2] : 'Transferencia';
+}
+/** ¿El texto nombra al titular? Primer nombre más el segundo nombre o el primer apellido (el banco a veces lo corta: "LUIS ALBERTO UG"). */
+function ownName(s, titular) {
+  const w = norm(titular).split(' ').filter(x => x.length > 1); if (w.length < 2) return false;
+  const N = norm(s).split(' '), ap = w[w.length >= 4 ? 2 : 1];
+  return N.includes(w[0]) && (N.includes(ap) || (w.length >= 3 && N.includes(w[1])) || N.some(k => k.length >= 2 && k != w[0] && ap.startsWith(k) && N.indexOf(k) > N.indexOf(w[0])));
+}
+const XFER = /\b(TEF|TRANSF|TRASPASO)/i;
+function catCta(merchant, desc) {
+  const r = S.rules.get(ruleKey(merchant)); if (r && S.cats.has(r.cat)) return r.cat;
+  for (const [rx, id] of CTA_CAT) if (rx.test(desc) && S.cats.has(id)) return id;
+  return guessCat(merchant);
+}
+function planCuenta(P) {
+  const card = 'cta' + (P.cuenta || '0000').slice(-4), rows = [], seen = {}, used = new Set(), T = { ing: 0, gas: 0, exc: 0, nIng: 0, nGas: 0, nExc: 0 };
+  const manual = [...S.all.values()].filter(t => t.src == 'manual' && !t.card && t.date);
+  // Movimientos de tus otras cuentas: un traspaso sale de una y entra a la otra por el mismo monto (±3 días).
+  const others = [...S.all.values()].filter(t => t.src == 'cuenta' && t.card != card && !t.hidden), upd = [];
+  const titular = /^\S+(\s+\S+){2,}$/.test(P.titular || '') ? P.titular : S.cfg.titular || '';
+  let existentes = 0;
+  for (const m of P.movs) {
+    const k = [card, m.date, m.desc, m.cargo, m.abono, m.saldo].join('|'); seen[k] = (seen[k] || 0) + 1;
+    const id = 'c' + hash(k + '|' + seen[k]);
+    if (S.all.has(id)) { existentes++; continue; }
+    const inc = !m.cargo, amount = m.cargo || m.abono, merchant = ctaName(m.desc, inc);
+    let ignore = false, note = '';
+    if (CTA_PROPIA.test(m.desc) || ownName(merchant, titular)) { ignore = true; note = 'Traspaso entre tus cuentas'; }
+    else if (!inc && CTA_TARJETA.test(m.desc)) { ignore = true; note = /DIVISAS/i.test(m.desc) ? 'Compra de dólares (pago de la tarjeta en dólares)' : 'Pago de tarjeta: sus compras ya están contadas'; }
+    if (XFER.test(m.desc) && (!ignore || /^Traspaso/.test(note))) {
+      const p = others.find(t => !used.has(t.id) && (t.tipo == 'ingreso') != inc && +t.amount === amount && Math.abs(dd(pd(t.date), pd(m.date))) <= 3 && XFER.test(t.merchant));
+      if (p && (ignore || (p.ignore && /^Traspaso/.test(p.note || '')))) {
+        used.add(p.id); ignore = true; note = 'Traspaso entre tus cuentas';
+        if (!p.ignore) upd.push({ id: p.id, ignore: true, note });
+      }
+    }
+    if (!inc && !ignore) {
+      // Si ya se había anotado a mano (mismo monto, ±3 días), no se repite.
+      const t = manual.find(t => !used.has(t.id) && +t.amount === amount && Math.abs(dd(pd(t.date), pd(m.date))) <= 3);
+      if (t) { used.add(t.id); existentes++; continue; }
+    }
+    rows.push({ id, src: 'cuenta', card, date: m.date, merchant, amount, tipo: inc ? 'ingreso' : 'gasto', cat: inc ? '' : catCta(merchant, m.desc), cuotas: 1,
+      ignore, note, fixedId: inc || ignore ? '' : matchFixed(m.desc) || '', saldo: m.saldo ?? '', ord: m.ord, by: LS.get('me', ''), created: Date.now() });
+    const g = ignore ? 'exc' : inc ? 'ing' : 'gas'; T[g] += amount; T['n' + g[0].toUpperCase() + g.slice(1)]++;
+  }
+  const last = P.movs.filter(m => m.saldo != null).sort((a, b) => b.date.localeCompare(a.date) || a.ord - b.ord)[0];
+  let prev = {}; try { prev = JSON.parse(S.cfg['saldo_' + card] || '{}'); } catch (e) {}
+  const banco = P.banco || prev.banco || '';
+  const cfg = [];
+  if (last && (!prev.fecha || prev.fecha < last.date || (prev.fecha == last.date && (prev.saldo != last.saldo || prev.banco != banco)))) cfg.push({ id: 'saldo_' + card, value: JSON.stringify({ saldo: last.saldo, fecha: last.date, banco }) });
+  if (titular && titular != S.cfg.titular) cfg.push({ id: 'titular', value: titular });
+  return Object.assign({ rows: rows.concat(upd), nuevos: rows, existentes, card, cfg: cfg.length ? cfg : null, banco, cambian: upd.length }, T);
+}
+async function previewFile() {
+  const f = $('#imp-file').files[0]; if (!f) return;
+  $('#imp-text').value = ''; $('#imp-go').disabled = true; $('#imp-sum').textContent = 'Leyendo ' + f.name + '…';
+  try {
+    const P = Statement.parseCuenta(await Statement.readSheet(new Uint8Array(await f.arrayBuffer())));
+    if (!P.ok) throw new Error('No reconocí la cartola: el archivo debe tener columnas Fecha, Detalle, Cargo y Abono.');
+    S.imp = planCuenta(P);
+    const d = P.movs.map(m => m.date).sort(), I = S.imp;
+    $('#imp-sum').innerHTML = `${esc(P.tipo)}${I.banco ? ' ' + esc(I.banco) : ''} ••${esc(I.card.slice(3))}: leí <b>${P.movs.length}</b> movimientos del ${fds(d[0])} al ${fds(d[d.length - 1])}. ` +
+      (I.nuevos.length ? `Se agregarán <b>${I.nuevos.length}</b>: ingresos ${fmt(I.ing)} (${I.nIng}), gastos ${fmt(I.gas)} (${I.nGas})` + (I.nExc ? ` y ${I.nExc} ${I.nExc == 1 ? 'pago de tarjeta o traspaso que no se cuenta' : 'pagos de tarjetas o traspasos que no se cuentan'} (${fmt(I.exc)})` : '') + '. ' : 'No hay movimientos nuevos. ') +
+      (I.existentes ? `${I.existentes} ya estaban en la app. ` : '') +
+      (I.cambian ? `En tu otra cuenta, ${I.cambian} movimiento${I.cambian == 1 ? '' : 's'} se marcará${I.cambian == 1 ? '' : 'n'} como traspaso entre tus cuentas.` : '');
+    $('#imp-go').disabled = !(I.rows.length || I.cfg);
+  } catch (err) { S.imp = null; $('#imp-sum').textContent = err.message; }
+}
 function previewImport() {
+  if ($('#imp-file').value) $('#imp-file').value = '';
   const { movs, skip } = Statement.parsePaste($('#imp-text').value);
   S.imp = movs.length ? planImport(movs, $('#imp-card').value) : null;
   $('#imp-go').disabled = !(S.imp && S.imp.rows.length);
@@ -636,15 +737,16 @@ function previewImport() {
 $('#importbtn').onclick = () => {
   const cs = [...new Set([...S.all.values()].map(t => t.card).concat([...S.estados.values()].map(e => e.tarjeta)).filter(Boolean))].sort();
   $('#imp-card').innerHTML = '<option value="">No sé / varias tarjetas</option>' + cs.map(c => `<option value="${esc(c)}">${esc(cardName(c))}</option>`).join('');
-  $('#imp-text').value = ''; $('#imp-sum').textContent = ''; $('#imp-go').disabled = true;
+  $('#imp-text').value = ''; $('#imp-file').value = ''; $('#imp-sum').textContent = ''; $('#imp-go').disabled = true; S.imp = null;
   $('#dimp').showModal();
 };
 $('#imp-text').addEventListener('input', previewImport);
-$('#imp-card').addEventListener('change', previewImport);
+$('#imp-card').addEventListener('change', () => $('#imp-file').value ? previewFile() : previewImport());
+$('#imp-file').addEventListener('change', previewFile);
 $('#fimp').addEventListener('submit', e => {
-  e.preventDefault(); if (!S.imp || !S.imp.rows.length) return;
+  e.preventDefault(); if (!S.imp || !(S.imp.rows.length || S.imp.cfg)) return;
   const n = S.imp.nuevos.length;
-  save({ table: 'Movimientos', rows: S.imp.rows });
+  save([{ table: 'Movimientos', rows: S.imp.rows }].concat(S.imp.cfg ? [{ table: 'Config', rows: S.imp.cfg }] : []));
   $('#dimp').close(); S.imp = null;
   toast(`${n} movimiento${n == 1 ? '' : 's'} agregado${n == 1 ? '' : 's'}`);
 });
@@ -673,8 +775,9 @@ $('#addcuo').onclick = () => openTx(null, { cuotas: 3, cat: 'compras' });
 $('#addcat').onclick = () => openCat(null);
 $('#addfix').onclick = () => openFix(null);
 document.addEventListener('click', async e => {
-  const el = e.target.closest('[data-tx],[data-cat],[data-ecat],[data-fix],[data-pay],[data-read],[data-diag]'); if (!el) return;
+  const el = e.target.closest('[data-tx],[data-cat],[data-ecat],[data-fix],[data-pay],[data-read],[data-diag],[data-goimp]'); if (!el) return;
   const d = el.dataset;
+  if (d.goimp) { $('#importbtn').click(); return; }
   if (d.diag) {
     // Copia el texto que se extrajo del PDF, para revisar por qué no se pudo leer.
     el.disabled = true; el.textContent = 'Abriendo…';
@@ -702,7 +805,7 @@ document.addEventListener('click', async e => {
 });
 function refreshFilters() { const v = S.fcat; $('#fcat').innerHTML = '<option value="">Todas las categorías</option>' + catsSorted().map(c => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join(''); $('#fcat').value = v; }
 
-const VIEWS = ['resumen', 'movimientos', 'cuotas', 'estados', 'fijos', 'ajustes'];
+const VIEWS = ['resumen', 'movimientos', 'cuenta', 'cuotas', 'estados', 'fijos', 'ajustes'];
 function show(v) {
   document.body.classList.toggle('nosetup', v == 'setup');
   ['setup', ...VIEWS].forEach(x => $('#v-' + x).classList.toggle('on', x == v));

@@ -309,6 +309,84 @@ const Statement = (() => {
     return { movs: out, skip };
   }
 
+  /* ---------- Excel (.xlsx) y CSV de la cuenta corriente ---------- */
+  /** Abre un .xlsx (zip) con las herramientas del navegador y devuelve las filas de la primera hoja.
+      Las celdas numéricas vienen como número; el resto como texto. */
+  async function readSheet(bytes) {
+    if (bytes[0] != 0x50 || bytes[1] != 0x4b) {
+      // No es zip: se trata como CSV o texto separado por tabulación / punto y coma.
+      const text = new TextDecoder(/\uFFFD/.test(new TextDecoder().decode(bytes)) ? 'windows-1252' : 'utf-8').decode(bytes);
+      return text.split(/\r?\n/).map(l => l.split(/\t|;/).map(c => c.replace(/^"|"$/g, '').trim()));
+    }
+    const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    let e = bytes.length - 22; while (e >= 0 && dv.getUint32(e, true) != 0x06054b50) e--;
+    if (e < 0) throw new Error('El archivo no es un Excel (.xlsx) válido');
+    const files = {}; let p = dv.getUint32(e + 16, true);
+    for (let i = 0, n = dv.getUint16(e + 10, true); i < n; i++) {
+      const nl = dv.getUint16(p + 28, true);
+      files[new TextDecoder().decode(bytes.subarray(p + 46, p + 46 + nl))] = { method: dv.getUint16(p + 10, true), size: dv.getUint32(p + 20, true), off: dv.getUint32(p + 42, true) };
+      p += 46 + nl + dv.getUint16(p + 30, true) + dv.getUint16(p + 32, true);
+    }
+    const get = async name => {
+      const f = files[name]; if (!f) return '';
+      const s = f.off + 30 + dv.getUint16(f.off + 26, true) + dv.getUint16(f.off + 28, true), raw = bytes.subarray(s, s + f.size);
+      if (f.method == 0) return new TextDecoder().decode(raw);
+      return new Response(new Blob([raw]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).text();
+    };
+    const X = s => new DOMParser().parseFromString(s, 'application/xml');
+    const tag = (n, t) => [...n.getElementsByTagName(t)];
+    const ss = tag(X(await get('xl/sharedStrings.xml') || '<sst/>'), 'si').map(si => tag(si, 't').map(t => t.textContent).join(''));
+    const sheet = Object.keys(files).filter(k => /^xl\/worksheets\/sheet\d*\.xml$/.test(k)).sort((a, b) => a.length - b.length || a.localeCompare(b))[0];
+    if (!sheet) throw new Error('El Excel no tiene hojas');
+    return tag(X(await get(sheet)), 'row').map(r => {
+      const out = [];
+      for (const c of tag(r, 'c')) {
+        const col = (c.getAttribute('r') || '').replace(/\d+/g, '').split('').reduce((a, ch) => a * 26 + ch.charCodeAt(0) - 64, 0) - 1;
+        const t = c.getAttribute('t'), v = (tag(c, 'v')[0] || {}).textContent;
+        out[col < 0 ? out.length : col] = t == 's' ? ss[+v] : t == 'inlineStr' ? tag(c, 't').map(x => x.textContent).join('') : t == 'str' || t == 'b' || t == 'e' ? v : v == null || v === '' ? '' : +v;
+      }
+      return Array.from(out, x => x ?? '');
+    });
+  }
+
+  /** Lee la cartola de una cuenta (corriente o vista): busca la fila de encabezados (Fecha, Detalle, Cargo, Abono, Saldo)
+      y el número de cuenta y titular en las filas de arriba. */
+  function parseCuenta(rows) {
+    const low = r => r.map(c => String(c).toLowerCase());
+    const h = rows.findIndex(r => { const L = low(r); return L.some(c => /^fecha/.test(c)) && L.some(c => /detalle|descrip|glosa/.test(c)) && L.some(c => /cargo|abono|monto|d[eé]bito/.test(c)); });
+    if (h < 0) return { ok: false };
+    const H = low(rows[h]), col = rx => H.findIndex(c => rx.test(c));
+    const iF = col(/^fecha/), iD = col(/detalle|descrip|glosa/), iC = col(/cargo|d[eé]bito|egreso|giro/), iA = col(/abono|cr[eé]dito|ingreso|dep[oó]sito/), iS = col(/saldo/);
+    const iM = iC < 0 && iA < 0 ? col(/monto/) : -1;
+    const num = v => typeof v == 'number' ? v : +String(v || '').replace(/[$\s.]/g, '').replace(',', '.') || 0;
+    const fecha = v => {
+      if (typeof v == 'number' && v > 20000) { const d = new Date(Date.UTC(1899, 11, 30) + Math.round(v) * 864e5); return d.toISOString().slice(0, 10); }
+      const m = /^(\d{1,2})[-\/.](\d{1,2})[-\/.](\d{4}|\d{2})\b/.exec(String(v).trim()) || /^(\d{2})(\d{2})(\d{4})$/.exec(String(v).trim());
+      return m ? `${m[3].length == 2 ? '20' + m[3] : m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}` : '';
+    };
+    let cuenta = '', tipo = 'Cuenta corriente', titular = '';
+    for (const r of rows.slice(0, h)) for (const c of r) {
+      const m = /(cuenta\s+(?:corriente|vista|rut|de ahorro)?|cta\.?\s*cte\.?)[^:\d]*:?\s*([\d-]{4,})/i.exec(String(c));
+      if (m) { cuenta = m[2].replace(/\D/g, ''); tipo = /vista|rut/i.test(m[1]) ? 'Cuenta vista' : /ahorro/i.test(m[1]) ? 'Cuenta de ahorro' : 'Cuenta corriente'; }
+      else if (!titular && /^[A-Za-zÁÉÍÓÚÑáéíóúñ ]{6,}$/.test(String(c).trim())) titular = String(c).trim();
+    }
+    const movs = [];
+    rows.slice(h + 1).forEach((r, k) => {
+      const date = fecha(r[iF]), desc = String(r[iD] ?? '').replace(/\s+/g, ' ').trim();
+      if (!date || !desc) return;
+      let cargo = iC >= 0 ? Math.abs(num(r[iC])) : 0, abono = iA >= 0 ? Math.abs(num(r[iA])) : 0;
+      if (iM >= 0) { const v = num(r[iM]); if (v < 0) cargo = -v; else abono = v; }
+      if (!cargo && !abono) return;
+      movs.push({ date, desc, cargo: Math.round(cargo), abono: Math.round(abono), saldo: iS >= 0 && r[iS] !== '' ? Math.round(num(r[iS])) : null, ord: k });
+    });
+    // "ord" 0 = el más reciente dentro del mismo día (la cartola puede venir de la más nueva a la más antigua o al revés).
+    if (movs.length > 1 && movs[0].date < movs[movs.length - 1].date) movs.forEach((m, i) => m.ord = movs.length - 1 - i);
+    else movs.forEach((m, i) => m.ord = i);
+    const all = rows.map(r => r.join(' ')).join(' ');
+    const banco = /scotiabank/i.test(all) ? 'Scotiabank' : /santander/i.test(all) || /monto cargo \(\$\)/i.test(H.join(' ')) ? 'Santander' : /\bbci\b/i.test(all) ? 'BCI' : /banco de chile|bancochile/i.test(all) ? 'Banco de Chile' : '';
+    return { ok: movs.length > 0, cuenta, tipo, titular, banco, movs };
+  }
+
   async function read(data, password) {
     const pdf = await open(data, password);
     const L = await lines(pdf);
@@ -317,5 +395,5 @@ const Statement = (() => {
     return r;
   }
 
-  return { read, parse, lines, parsePaste };
+  return { read, parse, lines, parsePaste, readSheet, parseCuenta };
 })();

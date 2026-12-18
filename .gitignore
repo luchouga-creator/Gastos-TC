@@ -3,4 +3,6 @@
 *.xls
 *.xlsx
 *.csv
+*.dat
+EECC/
 .claude/
