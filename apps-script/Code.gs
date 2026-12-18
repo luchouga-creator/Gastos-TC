@@ -14,7 +14,7 @@ const TABLAS = {
   Categorias: ['id', 'name', 'color', 'limit', 'kw', 'order'],
   Fijos: ['id', 'name', 'amount', 'day', 'cat', 'match'],
   Reglas: ['id', 'cat', 'm'],
-  Estados: ['id', 'fecha', 'desde', 'hasta', 'proxDesde', 'proxHasta', 'pagarHasta', 'total', 'minimo', 'cupo', 'cupoUsado', 'saldoCuotas', 'vencimientos', 'tarjeta', 'moneda', 'msgId', 'filename', 'subject', 'estado', 'resumen', 'updated'],
+  Estados: ['id', 'fecha', 'desde', 'hasta', 'proxDesde', 'proxHasta', 'pagarHasta', 'total', 'minimo', 'cupo', 'cupoUsado', 'saldoCuotas', 'vencimientos', 'tarjeta', 'moneda', 'banco', 'msgId', 'filename', 'subject', 'estado', 'nota', 'resumen', 'updated'],
   Config: ['id', 'value']
 };
 const NUMEROS = new Set(['amount', 'cuotas', 'cuotaVal', 'defer', 'limit', 'order', 'day', 'total', 'minimo', 'cupo', 'cupoUsado', 'saldoCuotas', 'usd', 'created', 'updated']);
@@ -298,21 +298,24 @@ function sincronizar() {
     });
     if (nuevos.length) guardar_('Movimientos', nuevos);
 
-    // 2) Estados de cuenta (PDF adjuntos de Santander)
+    // 2) Estados de cuenta (PDF adjuntos de cada banco)
     const estados = leer_('Estados');
     const vistos = new Set(estados.map(e => e.msgId));
     const nuevosEst = [];
-    listarMensajes_('from:mensajeria@santander.cl has:attachment filename:pdf newer_than:400d', 200).forEach(id => {
-      if (vistos.has(id)) return;
-      const msg = Gmail.Users.Messages.get('me', id, { format: 'full' });
-      const asunto = ((msg.payload.headers || []).find(h => h.name === 'Subject') || {}).value || '';
-      if (!/tarjeta|estado de cuenta/i.test(asunto)) return;
-      partesPdf_(msg.payload).forEach((p, i) => {
-        const f = /_(\d{4})(\d{2})(\d{2})\.pdf$/i.exec(p.filename);
-        nuevosEst.push({
-          id: 'e' + id + (i ? '_' + i : ''), msgId: id, filename: p.filename, subject: asunto,
-          fecha: f ? `${f[1]}-${f[2]}-${f[3]}` : '', moneda: /internacional/i.test(asunto) ? 'USD' : 'CLP',
-          estado: 'pendiente', updated: Date.now()
+    BANCOS.forEach(b => {
+      listarMensajes_('from:' + b.de + ' has:attachment filename:pdf newer_than:400d', 200).forEach(id => {
+        if (vistos.has(id)) return;
+        vistos.add(id);
+        const msg = Gmail.Users.Messages.get('me', id, { format: 'full' });
+        const asunto = ((msg.payload.headers || []).find(h => h.name === 'Subject') || {}).value || '';
+        if (b.asunto && !b.asunto.test(asunto)) return;
+        const recibido = Utilities.formatDate(new Date(Number(msg.internalDate)), 'America/Santiago', 'yyyy-MM-dd');
+        partesPdf_(msg.payload).forEach((p, i) => {
+          nuevosEst.push({
+            id: 'e' + id + (i ? '_' + i : ''), msgId: id, filename: p.filename, subject: asunto, banco: b.id,
+            fecha: fechaArchivo_(p.filename) || recibido, moneda: /internacional/i.test(asunto) ? 'USD' : 'CLP',
+            estado: 'pendiente', updated: Date.now()
+          });
         });
       });
     });
@@ -321,6 +324,23 @@ function sincronizar() {
     setConfig_('lastSync', String(Date.now()));
     return { compras: nuevos.length, estados: nuevosEst.length };
   });
+}
+
+/** Bancos cuyos estados de cuenta llegan por correo con el PDF adjunto. */
+const BANCOS = [
+  { id: 'santander', de: 'mensajeria@santander.cl', asunto: /tarjeta|estado de cuenta/i },
+  { id: 'cencosud', de: 'notificaciones@cencosudscotiabank.cl' },
+  { id: 'scotiabank', de: 'scotiabank@eeccdigital.cl' },
+  { id: 'cmr', de: 'EstadodeCuenta@cmr.cl' }
+];
+
+/** Fecha del estado de cuenta según el nombre del archivo: ..._20261124.pdf (Santander) o ..._21102026.pdf (Scotiabank). */
+function fechaArchivo_(nombre) {
+  let f = /_(20\d{2})(\d{2})(\d{2})\.pdf$/i.exec(nombre);
+  if (f) return `${f[1]}-${f[2]}-${f[3]}`;
+  f = /_(\d{2})(\d{2})(20\d{2})\.pdf$/i.exec(nombre);
+  if (f) return `${f[3]}-${f[2]}-${f[1]}`;
+  return '';
 }
 
 function partesPdf_(payload) {
@@ -354,7 +374,7 @@ const diasMes_ = (y, m) => new Date(y, m, 0).getDate();
 
 function ciclos_(estados) {
   const conocidos = new Map();
-  estados.slice().sort((a, b) => String(a.hasta || '').localeCompare(String(b.hasta || '')))
+  estados.filter(e => (!e.banco || e.banco === 'santander') && e.moneda !== 'USD').sort((a, b) => String(a.hasta || '').localeCompare(String(b.hasta || '')))
     .forEach(e => [e.desde, e.hasta, e.proxHasta].forEach(d => { if (d) conocidos.set(mesIdx_(d), d); }));
   const ult = [...conocidos.values()].sort().pop();
   const dia = ult ? Number(ult.slice(8, 10)) : (Number(config_('closeDay')) || 24);

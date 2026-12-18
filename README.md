@@ -73,6 +73,21 @@ Para ver la clave de nuevo más adelante, ejecuta la función `verClave`.
 3. Ella lo abre en Chrome, agrega la app a la pantalla principal y escribe su nombre en Ajustes.
 4. Si ella también quiere que su teléfono lea los PDF, guarda la misma clave de los PDF en su Ajustes. Basta con que un teléfono lea cada estado de cuenta: el resultado queda en la Hoja y lo ven los dos.
 
+## Otras tarjetas
+
+La app también lee los estados de cuenta en pesos de **Cencosud Scotiabank**, **Visa Scotiabank** y **CMR Falabella**. El servidor busca sus correos en el Gmail donde está instalado:
+
+| Tarjeta | Remitente |
+|---|---|
+| Santander | mensajeria@santander.cl |
+| Cencosud Scotiabank | notificaciones@cencosudscotiabank.cl |
+| Visa Scotiabank | scotiabank@eeccdigital.cl |
+| CMR Falabella | EstadodeCuenta@cmr.cl |
+
+- Todas las tarjetas se suman en el **ciclo de Santander**. Las compras de las otras tarjetas cuentan según su fecha, y sus cuotas se cobran en el ciclo de Santander donde cae el cierre de ese banco.
+- Si un banco usa otra clave para sus PDF, escribe todas las claves en **Ajustes → Clave de los PDF**, separadas por coma.
+- Si los estados de cuenta de una tarjeta llegan a **otro Gmail**, crea en ese Gmail un filtro que los reenvíe a la cuenta del servidor. El reenvío automático mantiene el remitente original. Los estados de cuenta anteriores se pueden subir a mano con **Subir PDF**.
+
 ## Cómo se calcula
 
 - **El ciclo** va desde el día de cierre anterior hasta el día antes del cierre siguiente. Las fechas de cierre se toman de los estados de cuenta (el banco a veces las mueve). Para los ciclos que aún no tienen estado de cuenta, se usa el mismo día del último cierre conocido.

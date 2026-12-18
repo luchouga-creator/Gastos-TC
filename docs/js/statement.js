@@ -1,4 +1,5 @@
-/* Lector de estados de cuenta de tarjeta de crédito Santander (nacional en pesos e internacional en dólares).
+/* Lector de estados de cuenta de tarjeta de crédito: Santander (pesos y dólares), Cencosud Scotiabank,
+   Visa Scotiabank y CMR Falabella (pesos).
    Usa pdf.js (global pdfjsLib). Todo ocurre en el dispositivo: el PDF y su clave
    nunca salen del teléfono. */
 const Statement = (() => {
@@ -31,13 +32,14 @@ const Statement = (() => {
     return out;
   }
 
+  // Cada banco puede usar una clave distinta: se aceptan varias separadas por coma o espacio y se prueban en orden.
   async function open(data, password) {
-    const task = pdfjsLib.getDocument({ data, password: password || undefined });
-    try { return await task.promise; }
-    catch (e) {
-      if (e && e.name == 'PasswordException') { const err = new Error(password ? 'Clave incorrecta' : 'El PDF tiene clave'); err.code = 'password'; throw err; }
-      throw e;
+    const claves = String(password || '').split(/[\s,;]+/).filter(Boolean);
+    for (const pw of claves.length ? claves : [undefined]) {
+      try { return await pdfjsLib.getDocument({ data: data.slice(0), password: pw }).promise; }
+      catch (e) { if (!e || e.name != 'PasswordException') throw e; }
     }
+    const err = new Error(claves.length ? 'Clave incorrecta' : 'El PDF tiene clave'); err.code = 'password'; throw err;
   }
 
   // Estado de cuenta internacional (en dólares): montos con decimales "1.234,56".
@@ -87,11 +89,116 @@ const Statement = (() => {
     return r;
   }
 
+  /* ---- Otros bancos (solo en pesos). Todos entregan movimientos con el mismo formato que Santander:
+     simples {card, date, desc, lugar, monto, sec} y en cuotas {card, date, desc, origen, total, cuota, cuotas, valor, sec}. ---- */
+  const D = '(\\d{2}\\/\\d{2}\\/\\d{4})', N = '(-?[\\d.]+)';
+  const header = (T, rx) => {
+    const find = re => { for (const t of T) { const m = re.exec(t); if (m) return m; } return null; };
+    const r = { moneda: 'CLP', movs: [], cargos: [] };
+    let m;
+    for (const [k, re] of Object.entries(rx)) {
+      if (!re || !(m = find(re))) continue;
+      if (k == 'periodo') { r.desde = d4(m[1]); r.hasta = d4(m[2]); }
+      else if (k == 'prox') { r.proxDesde = d4(m[1]); r.proxHasta = d4(m[2]); }
+      else if (k == 'cupo') { r.cupo = num(m[1]); r.cupoUsado = num(m[2]); r.cupoDisp = num(m[3]); }
+      else if (k == 'tarjeta') r.tarjeta = m[1];
+      else if (k == 'fecha' || k == 'pagarHasta') r[k] = d4(m[1]);
+      else r[k] = num(m[1]);
+    }
+    return r;
+  };
+  const push = (r, sec, it) => (sec == 'cargos' ? r.cargos : r.movs).push(Object.assign(it, { sec }));
+  const fin = r => {
+    if (!r.fecha) r.fecha = r.hasta;
+    r.totalOperaciones = r.movs.reduce((a, x) => a + (x.cuotas ? x.valor : x.monto), 0);
+    r.ok = !!(r.hasta && (r.movs.length || r.cargos.length));
+    return r;
+  };
+  // Fila con "n/N": cuota del mes si N > 1, compra simple si es 1/1
+  const fila = (card, date, desc, lugar, origen, total, k, n, cargo) => (+n > 1
+    ? { card, date, desc, lugar, origen: num(origen), total: num(total), cuota: +k, cuotas: +n, valor: num(cargo) }
+    : { card, date, desc, lugar, monto: num(cargo) });
+
+  function parseCencosud(T) {
+    const r = header(T, {
+      fecha: /^FECHA\s+(\d{2}\/\d{2}\/\d{4})/, tarjeta: /^TARJETA\s+\*+(\d{4})/,
+      periodo: new RegExp('PERIODO FACTURADO\\s+' + D + '\\s+' + D), pagarHasta: new RegExp('PAGAR HASTA\\s+' + D),
+      total: /MONTO TOTAL FACTURADO A PAGAR\s+([\d.]+)/, minimo: /MONTO M[IÍ]NIMO A PAGAR\s+([\d.]+)/,
+      cupo: /^CUPO TOTAL\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)/, prox: new RegExp('PR[OÓ]XIMO PERIODO A FACTURAR\\s+' + D + '\\s+' + D)
+    });
+    r.banco = 'cencosud';
+    const row = new RegExp('^(?:(.*?)\\s+)?' + D + '\\s+(.+?)\\s+' + N + '\\s+' + N + '\\s+(\\d+)\\/(\\d+)\\s+' + N + '$');
+    let card = r.tarjeta || '', sec = '', m;
+    for (const t of T) {
+      if (/^\d\.\s*TOTAL OPERACIONES/.test(t)) { sec = 'ops'; continue; }
+      if (/^\d\.\s*(PRODUCTOS|CARGOS)/.test(t)) { sec = 'cargos'; continue; }
+      if (/^\d\.\s*INFORMACI[OÓ]N COMPRAS/.test(t) || /III\.\s*INFORMACI[OÓ]N DE PAGO/.test(t)) { sec = ''; continue; }
+      if ((m = /^\*{6,}(\d{4})\s+-/.exec(t))) { card = m[1]; continue; }
+      if (!sec || !(m = row.exec(t))) continue;
+      const desc = m[3].trim();
+      if (/^MONTO CANCELADO|^PAGO\b/.test(desc)) continue;
+      push(r, sec, fila(card, d4(m[2]), desc, (m[1] || '').trim(), m[4], m[5], m[6], m[7], m[8]));
+    }
+    return fin(r);
+  }
+
+  function parseCMR(T) {
+    const r = header(T, {
+      fecha: /Fecha Facturaci[oó]n Estado de Cuenta:\s*(\d{2}\/\d{2}\/\d{4})/i,
+      periodo: new RegExp('Per[ií]odo Facturado\\s+' + D + '\\s+' + D, 'i'), pagarHasta: new RegExp('Pagar hasta\\s+' + D, 'i'),
+      total: /Monto total facturado a pagar\s+([\d.]+)/i, minimo: /Monto m[ií]nimo a pagar\s+([\d.]+)/i,
+      cupo: /^Cupo Compras\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)/i, prox: new RegExp('Pr[oó]ximo Per[ií]odo a Facturar\\s+' + D + '\\s+' + D, 'i'),
+      tarjeta: /Titular\s*:\s*\d+\*+(\d{4})/i
+    });
+    r.banco = 'cmr';
+    if (!r.tarjeta) { const c = T.map(t => /N° de Contrato:\s*\d+\*+(\d{4})/i.exec(t)).find(Boolean); if (c) r.tarjeta = c[1]; }
+    // Lugar, fecha, descripción, T/A (titular o adicional), monto, total, n/N, [mes de la primera cuota], cargo del mes
+    const row = new RegExp('^(?:(.*?)\\s+)?' + D + '\\s+(.+?)\\s+' + N + '\\s+' + N + '\\s+(\\d{2})\\/(\\d{2})(?:\\s+[a-z]{3}-\\d{4})?\\s+' + N + '$', 'i');
+    let sec = '', m;
+    for (const t of T) {
+      if (/^2\.1\s*Total Operaciones/i.test(t)) { sec = 'ops'; continue; }
+      if (/^2\.[23]\s/.test(t)) { sec = 'cargos'; continue; }
+      if (/III\.\s*INFORMACI[OÓ]N DE PAGO/i.test(t)) { sec = ''; continue; }
+      if (!sec || !(m = row.exec(t))) continue;
+      const desc = m[3].replace(/\s+[TA]$/, '').trim();
+      if (/^Pago\b|^Monto cancelado/i.test(desc)) continue;
+      push(r, sec, fila(r.tarjeta || '', d4(m[2]), desc, (m[1] || '').replace(/^S\/I$/, '').trim(), m[4], m[5], m[6], m[7], m[8]));
+    }
+    return fin(r);
+  }
+
+  function parseScotia(T) {
+    const r = header(T, {
+      fecha: /FECHA ESTADO DE CUENTA\s+(\d{2}\/\d{2}\/\d{4})/, tarjeta: /TARJETA DE CR[EÉ]DITO\s+X{12}(\d{4})/,
+      periodo: new RegExp('PER[IÍ]ODO FACTURADO\\s+' + D + '\\s+' + D), pagarHasta: new RegExp('PAGAR HASTA\\s+' + D),
+      total: /MONTO TOTAL FACTURADO A PAGAR\s+\$\s?([\d.]+)/, minimo: /MONTO M[IÍ]NIMO A PAGAR\s+\$\s?([\d.]+)/,
+      cupo: /^CUPO TOTAL\s+\$\s?([\d.]+)\s+\$\s?([\d.]+)\s+\$\s?([\d.]+)/,
+      prox: new RegExp('PR[OÓ]XIMO PER[IÍ]ODO DE FACTURACI[OÓ]N\\s+' + D + '\\s+' + D)
+    });
+    r.banco = 'scotiabank';
+    // Lugar, fecha, código, referencia, descripción, monto, total, n/N, cargo del mes
+    const row = new RegExp('^(?:(.*?)\\s+)?' + D + '\\s+\\d{4}\\s+\\d{6,}\\s+(.+?)\\s+\\$\\s?' + N + '\\s+\\$\\s?' + N + '\\s+(\\d{2})\\/(\\d{2})\\s+\\$\\s?' + N + '$');
+    let sec = '', m;
+    for (const t of T) {
+      if (/^\d\.\s*TOTAL OPERACIONES/.test(t)) { sec = 'ops'; continue; }
+      if (/^\d\.\s*(PRODUCTO|CARGOS)/.test(t)) { sec = 'cargos'; continue; }
+      if (/^\d\.\s*INFORMACI[OÓ]N COMPRAS/.test(t) || /III\.\s*INFORMACI[OÓ]N DE PAGO/.test(t)) { sec = ''; continue; }
+      if (!sec || !(m = row.exec(t))) continue;
+      const desc = m[3].replace(/\s+TASA INT\..*$/, '').trim();
+      if (/^PAGO$|^MONTO CANCELADO/.test(desc)) continue;
+      push(r, sec, fila(r.tarjeta || '', d4(m[2]), desc, (m[1] || '').trim(), m[4], m[5], m[6], m[7], m[8]));
+    }
+    return fin(r);
+  }
+
   function parse(L) {
     const T = L.map(l => l.text);
-    if (T.some(t => /ESTADO DE CUENTA INTERNACIONAL/i.test(t))) return parseUSD(L);
+    if (T.some(t => /TARJETA CENCOSUD SCOTIABANK/i.test(t))) return parseCencosud(T);
+    if (T.some(t => /^CLIENTE CMR\b/.test(t))) return parseCMR(T);
+    if (T.some(t => /^ESTADO DE CUENTA NACIONAL DE TARJETA DE CR[EÉ]DITO/.test(t))) return parseScotia(T);
+    if (T.some(t => /ESTADO DE CUENTA INTERNACIONAL/i.test(t))) return Object.assign(parseUSD(L), { banco: 'santander' });
     const find = re => { for (const t of T) { const m = re.exec(t); if (m) return m; } return null; };
-    const r = { moneda: T.some(t => /MONEDA NACIONAL/i.test(t)) ? 'CLP' : (T.some(t => /MONEDA INTERNACIONAL|D[OÓ]LAR/i.test(t)) ? 'USD' : 'CLP') };
+    const r = { banco: 'santander', moneda: T.some(t => /MONEDA NACIONAL/i.test(t)) ? 'CLP' : (T.some(t => /MONEDA INTERNACIONAL|D[OÓ]LAR/i.test(t)) ? 'USD' : 'CLP') };
     let m;
     if ((m = find(/FECHA ESTADO DE CUENTA\s+(\d{2}\/\d{2}\/\d{4})/))) r.fecha = d4(m[1]);
     if ((m = find(new RegExp('PER[IÍ]ODO FACTURADO\\s+' + DATE4 + '\\s+' + DATE4)))) { r.desde = d4(m[1]); r.hasta = d4(m[2]); }
