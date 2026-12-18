@@ -386,7 +386,9 @@ function b64bytes(data) {
   if (/^-?\d+(,-?\d+)*$/.test(t)) return Uint8Array.from(t.split(','), n => +n & 255);
   let b = t.replace(/\s+/g, '').replace(/-/g, '+').replace(/_/g, '/').replace(/=+$/, '');
   b += '==='.slice((b.length + 3) % 4);
-  const s = atob(b); const u = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i); return u;
+  let s;
+  try { s = atob(b); } catch (e) { throw new Error('El servidor entregó el PDF en un formato desconocido (empieza con "' + t.slice(0, 24) + '", ' + t.length + ' caracteres). Actualiza Code.gs en Apps Script.'); }
+  const u = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i); return u;
 }
 if (window.pdfjsLib) pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
 
@@ -459,7 +461,7 @@ function reconcile(id0, r, extra) {
 async function autoRead() {
   if (S.reading || !LS.get('pdfpass', '')) return;
   // Cada estado de cuenta se intenta una sola vez por sesión: si falla, queda marcado y no se repite en bucle.
-  const pend = [...S.estados.values()].filter(e => (e.estado == 'pendiente' || e.estado == 'omitido' || (e.estado == 'error' && /atob|decoded/i.test(e.nota || ''))) && e.msgId && !S.tried.has(e.id)).sort((a, b) => String(a.fecha).localeCompare(String(b.fecha)));
+  const pend = [...S.estados.values()].filter(e => (e.estado == 'pendiente' || e.estado == 'omitido' || (e.estado == 'error' && /atob|decoded|formato desconocido/i.test(e.nota || ''))) && e.msgId && !S.tried.has(e.id)).sort((a, b) => String(a.fecha).localeCompare(String(b.fecha)));
   if (!pend.length) return;
   let ok = 0, bad = 0;
   for (let i = 0; i < pend.length; i++) {
