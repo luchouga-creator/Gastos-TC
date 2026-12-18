@@ -352,7 +352,7 @@ function renderEstados() {
       (e.estado == 'procesado' && e.moneda == 'USD' ? `<div class="grid"><div class="kpi"><span>Total facturado</span><b>${fmtU(e.total || 0)}</b></div><div class="kpi"><span>Pagar hasta</span><b>${fds(e.pagarHasta)}</b></div><div class="kpi"><span>Cupo disponible</span><b>${e.cupo ? fmtU(e.cupo - (e.cupoUsado || 0)) : '—'}</b></div><div class="kpi"><span>En pesos (aprox.)</span><b>${fmt((e.total || 0) * usdRate())}</b></div></div><p class="sub">${r.movs || 0} movimientos: ${r.conciliadas || 0} ya estaban en la app, ${r.nuevas || 0} agregados.</p>` :
        e.estado == 'procesado' ? `<div class="grid"><div class="kpi"><span>Total facturado</span><b>${fmt(e.total || 0)}</b></div><div class="kpi"><span>Pagar hasta</span><b>${fds(e.pagarHasta)}</b></div><div class="kpi"><span>Mínimo</span><b>${fmt(e.minimo || 0)}</b></div><div class="kpi"><span>Próximo cierre</span><b>${fds(e.proxHasta)}</b></div></div><p class="sub">${r.movs || 0} movimientos: ${r.conciliadas || 0} ya estaban en la app, ${r.nuevas || 0} agregados, ${r.cuotas || 0} en cuotas actualizados.</p>` : '') +
       ((e.estado == 'error' || e.estado == 'clave') && e.nota ? `<p class="sub" style="color:var(--bad)">${esc(e.nota)}</p>` : '') +
-      (e.msgId ? `<div class="acts" style="justify-content:flex-start"><button class="btn sm" data-read="${esc(e.id)}">${e.estado == 'procesado' ? 'Volver a leer' : e.estado == 'pendiente' ? 'Leer ahora' : 'Reintentar'}</button></div>` : '') + `</div>`;
+      (e.msgId ? `<div class="acts" style="justify-content:flex-start"><button class="btn sm" data-read="${esc(e.id)}">${e.estado == 'procesado' ? 'Volver a leer' : e.estado == 'pendiente' ? 'Leer ahora' : 'Reintentar'}</button>${e.estado == 'error' ? `<button class="btn sm" data-diag="${esc(e.id)}">Copiar texto del PDF</button>` : ''}</div>` : '') + `</div>`;
   }).join('') : `<div class="empty"><h3>Aún no hay estados de cuenta</h3><p>Pulsa Sincronizar: el servidor los busca en tu Gmail. También puedes subir un PDF.</p></div>`;
 }
 
@@ -400,7 +400,7 @@ async function readStatement(e) {
   try {
     const j = await call('pdf', { id: e.id });
     r = await Statement.read(b64bytes(j.data), LS.get('pdfpass', ''));
-    if (!r.ok) throw Object.assign(new Error('El PDF no tiene el formato esperado'), { code: 'format' });
+    if (!r.ok) throw Object.assign(new Error('El PDF no tiene el formato esperado (' + (!r.hasta ? 'no encontré la fecha de cierre' : 'no encontré movimientos') + ', ' + (r._lines || []).length + ' líneas de texto)'), { code: 'format' });
     reconcile(e.id, r);
   } catch (err) {
     // Sin conexión o clave mala: se reintenta después. Cualquier otro error queda anotado y no se reintenta solo.
@@ -461,7 +461,7 @@ function reconcile(id0, r, extra) {
 async function autoRead() {
   if (S.reading || !LS.get('pdfpass', '')) return;
   // Cada estado de cuenta se intenta una sola vez por sesión: si falla, queda marcado y no se repite en bucle.
-  const pend = [...S.estados.values()].filter(e => (e.estado == 'pendiente' || e.estado == 'omitido' || (e.estado == 'error' && /atob|decoded|formato desconocido/i.test(e.nota || ''))) && e.msgId && !S.tried.has(e.id)).sort((a, b) => String(a.fecha).localeCompare(String(b.fecha)));
+  const pend = [...S.estados.values()].filter(e => (e.estado == 'pendiente' || e.estado == 'omitido' || (e.estado == 'error' && /atob|decoded|formato desconocido|formato esperado/i.test(e.nota || ''))) && e.msgId && !S.tried.has(e.id)).sort((a, b) => String(a.fecha).localeCompare(String(b.fecha)));
   if (!pend.length) return;
   let ok = 0, bad = 0;
   for (let i = 0; i < pend.length; i++) {
@@ -622,8 +622,20 @@ $('#addcuo').onclick = () => openTx(null, { cuotas: 3, cat: 'compras' });
 $('#addcat').onclick = () => openCat(null);
 $('#addfix').onclick = () => openFix(null);
 document.addEventListener('click', async e => {
-  const el = e.target.closest('[data-tx],[data-cat],[data-ecat],[data-fix],[data-pay],[data-read]'); if (!el) return;
+  const el = e.target.closest('[data-tx],[data-cat],[data-ecat],[data-fix],[data-pay],[data-read],[data-diag]'); if (!el) return;
   const d = el.dataset;
+  if (d.diag) {
+    // Copia el texto que se extrajo del PDF, para revisar por qué no se pudo leer.
+    el.disabled = true; el.textContent = 'Abriendo…';
+    try {
+      const j = await call('pdf', { id: d.diag });
+      const r = await Statement.read(b64bytes(j.data), LS.get('pdfpass', ''));
+      await navigator.clipboard.writeText(r._lines.join('\n'));
+      toast(`Texto copiado (${r._lines.length} líneas). Pégalo en la conversación con Claude.`);
+    } catch (err) { toast(err.message || 'No se pudo copiar'); }
+    el.disabled = false; el.textContent = 'Copiar texto del PDF';
+    return;
+  }
   if (d.tx) openTx(S.all.get(d.tx));
   else if (d.cat) { S.fcat = d.cat; refreshFilters(); location.hash = 'movimientos'; }
   else if (d.ecat) openCat(S.cats.get(d.ecat));

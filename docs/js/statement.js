@@ -95,6 +95,14 @@ const Statement = (() => {
     let m;
     if ((m = find(/FECHA ESTADO DE CUENTA\s+(\d{2}\/\d{2}\/\d{4})/))) r.fecha = d4(m[1]);
     if ((m = find(new RegExp('PER[IÍ]ODO FACTURADO\\s+' + DATE4 + '\\s+' + DATE4)))) { r.desde = d4(m[1]); r.hasta = d4(m[2]); }
+    if (!r.hasta) {
+      // En el PDF que llega por correo, las fechas van en la línea siguiente al título "PERÍODO FACTURADO"
+      const i = T.findIndex(t => /PER[IÍ]ODO FACTURADO\s*$/.test(t));
+      for (let j = i + 1; i >= 0 && j <= i + 2 && j < T.length; j++) {
+        const mm = new RegExp('^' + DATE4 + '\\s+' + DATE4 + '\\s*$').exec(T[j]);
+        if (mm) { r.desde = d4(mm[1]); r.hasta = d4(mm[2]); break; }
+      }
+    }
     if (!r.hasta && (m = find(new RegExp('PER[IÍ]ODO DE FACTURACI[OÓ]N ANTERIOR\\s+' + DATE4 + '\\s+' + DATE4)))) { r.desde = d4(m[2]); r.hasta = r.fecha; }
     if ((m = find(new RegExp('PR[OÓ]XIMO PER[IÍ]ODO DE FACTURACI[OÓ]N\\s+' + DATE4 + '\\s+' + DATE4)))) { r.proxDesde = d4(m[1]); r.proxHasta = d4(m[2]); }
     if ((m = find(new RegExp('PAGAR HASTA\\s+' + DATE4)))) r.pagarHasta = d4(m[1]);
@@ -118,13 +126,15 @@ const Statement = (() => {
     }
 
     // Detalle de movimientos
-    const reCuota = /(\d{2}\/\d{2}\/\d{2})\s+(.+?)\s+(CUOTA FIJA|CUOTA COMERCIO|N\/CUOTAS PRECIO|(?:DOS|TRES|CUATRO|SEIS|DOCE) CUOTAS PREC\w*|[A-Z\/]*CUOTAS?\s[A-Z\/]+)\s+(\d+,\d+)\s*%\s+\$\s?(-?[\d.]+)\s+\$\s?(-?[\d.]+)\s+(\d{2})\/(\d{2})\s+\$\s?(-?[\d.]+)\s*$/;
-    const reSimple = /^(?:(.*?)\s+)?(\d{2}\/\d{2}\/\d{2})\s+(.+?)\s+\$\s?(-?[\d.]+)\s*$/;
+    const reCuota = /(\d{2}\/\d{2}\/\d{2}(?:\d{2})?)\s+(.+?)\s+(CUOTA FIJA|CUOTA COMERCIO|N\/CUOTAS PRECIO|(?:DOS|TRES|CUATRO|SEIS|DOCE) CUOTAS PREC\w*|[A-Z\/]*CUOTAS?\s[A-Z\/]+)\s+(\d+,\d+)\s*%\s+\$\s?(-?[\d.]+)\s+\$\s?(-?[\d.]+)\s+(\d{2})\/(\d{2})\s+\$\s?(-?[\d.]+)\s*$/;
+    const reSimple = /^(?:(.*?)\s+)?(\d{2}\/\d{2}\/\d{2}(?:\d{2})?)\s+(.+?)\s+\$\s?(-?[\d.]+)\s*$/;
     let card = r.tarjeta || '', sec = '', on = false;
     r.movs = []; r.cargos = [];
     for (const t of T) {
       if (/2\.\s*PER[IÍ]ODO ACTUAL/.test(t)) { on = true; continue; }
       if (/III\.\s*INFORMACI[OÓ]N DE PAGO/.test(t)) on = false;
+      // El cupón de pago al pie de cada página no es un movimiento; la lista sigue en "2.PERÍODO ACTUAL" de la página siguiente
+      if (/COMPROBANTE DE PAGO|^EMISOR\b/.test(t)) on = false;
       if (!on) continue;
       if ((m = /MOVIMIENTOS TARJETA X+-?(\d{4})/.exec(t))) { card = m[1]; sec = 'ops'; continue; }
       if (/^1\.\s*TOTAL OPERACIONES/.test(t)) { sec = 'ops'; continue; }
@@ -146,6 +156,7 @@ const Statement = (() => {
       }
     }
     r.totalOperaciones = r.movs.reduce((a, x) => a + (x.cuotas ? x.valor : x.monto), 0);
+    if (!r.fecha) r.fecha = r.hasta;
     r.ok = !!(r.hasta && r.movs.length);
     return r;
   }
