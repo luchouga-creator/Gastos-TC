@@ -168,24 +168,32 @@ const Statement = (() => {
   }
 
   function parseScotia(T) {
+    // Dos formatos: el que llega por correo (en mayúsculas) y el que se descarga de la web del banco
+    // (minúsculas, tarjeta con guiones, período con una sola fecha y la referencia en la línea siguiente).
     const r = header(T, {
-      fecha: /FECHA ESTADO DE CUENTA\s+(\d{2}\/\d{2}\/\d{4})/, tarjeta: /TARJETA DE CR[EÉ]DITO\s+X{12}(\d{4})/,
-      periodo: new RegExp('PER[IÍ]ODO FACTURADO\\s+' + D + '\\s+' + D), pagarHasta: new RegExp('PAGAR HASTA\\s+' + D),
-      total: /MONTO TOTAL FACTURADO A PAGAR\s+\$\s?([\d.]+)/, minimo: /MONTO M[IÍ]NIMO A PAGAR\s+\$\s?([\d.]+)/,
-      cupo: /^CUPO TOTAL\s+\$\s?([\d.]+)\s+\$\s?([\d.]+)\s+\$\s?([\d.]+)/,
-      prox: new RegExp('PR[OÓ]XIMO PER[IÍ]ODO DE FACTURACI[OÓ]N\\s+' + D + '\\s+' + D)
+      fecha: /FECHA ESTADO DE CUENTA\s+(\d{2}\/\d{2}\/\d{4})/i, tarjeta: /TARJETA DE CR[EÉ]DITO\s+(?:VISA\s+)?X{4}-?X{4}-?X{4}-?(\d{4})/i,
+      periodo: new RegExp('PER[IÍ]ODO FACTURADO\\s+' + D + '\\s+' + D, 'i'), pagarHasta: new RegExp('PAGAR HASTA\\s+' + D, 'i'),
+      total: /MONTO TOTAL FACTURADO A PAGAR(?:\s*\([A-D+]+\))?\s+\$\s?([\d.]+)/i, minimo: /MONTO M[IÍ]NIMO A PAGAR\s+\$\s?([\d.]+)/i,
+      cupo: /^CUPO TOTAL\s+\$\s?([\d.]+)\s+\$\s?([\d.]+)\s+\$\s?([\d.]+)/i,
+      prox: new RegExp('PR[OÓ]XIMO PER[IÍ]ODO DE FACTURACI[OÓ]N\\s+' + D + '\\s+' + D, 'i')
     });
     r.banco = 'scotiabank';
-    // Lugar, fecha, código, referencia, descripción, monto, total, n/N, cargo del mes
-    const row = new RegExp('^(?:(.*?)\\s+)?' + D + '\\s+\\d{4}\\s+\\d{6,}\\s+(.+?)\\s+\\$\\s?' + N + '\\s+\\$\\s?' + N + '\\s+(\\d{2})\\/(\\d{2})\\s+\\$\\s?' + N + '$');
+    if (!r.hasta) {
+      const h = T.map(t => new RegExp('PER[IÍ]ODO FACTURADO\\s+' + D + '\\s*$', 'i').exec(t)).find(Boolean);
+      const a = T.map(t => new RegExp('PER[IÍ]ODO DE FACTURACI[OÓ]N ANTERIOR\\s+' + D + '\\s+' + D, 'i').exec(t)).find(Boolean);
+      if (h) r.hasta = d4(h[1]);
+      if (a) { const d = new Date(d4(a[2]) + 'T12:00:00'); d.setDate(d.getDate() + 1); r.desde = d.toISOString().slice(0, 10); }
+    }
+    // Lugar, fecha, código, [referencia], descripción, monto, total, n/N, cargo del mes
+    const row = new RegExp('^(?:(.*?)\\s+)?' + D + '\\s+\\d{4}(?:\\s+\\d{6,})?\\s+(.+?)\\s+\\$\\s?' + N + '\\s+\\$\\s?' + N + '\\s+(\\d{2})\\/(\\d{2})\\s+\\$\\s?' + N + '$');
     let sec = '', m;
     for (const t of T) {
-      if (/^\d\.\s*TOTAL OPERACIONES/.test(t)) { sec = 'ops'; continue; }
-      if (/^\d\.\s*(PRODUCTO|CARGOS)/.test(t)) { sec = 'cargos'; continue; }
-      if (/^\d\.\s*INFORMACI[OÓ]N COMPRAS/.test(t) || /III\.\s*INFORMACI[OÓ]N DE PAGO/.test(t)) { sec = ''; continue; }
+      if (/^\d\.\s*TOTAL OPERACIONES/i.test(t)) { sec = 'ops'; continue; }
+      if (/^\d\.\s*(PRODUCTO|CARGOS)/i.test(t)) { sec = 'cargos'; continue; }
+      if (/^\d\.\s*INFORMACI[OÓ]N COMPRAS/i.test(t) || /III\.\s*INFORMACI[OÓ]N DE PAGO/i.test(t)) { sec = ''; continue; }
       if (!sec || !(m = row.exec(t))) continue;
       const desc = m[3].replace(/\s+TASA INT\..*$/, '').trim();
-      if (/^PAGO$|^MONTO CANCELADO/.test(desc)) continue;
+      if (/^PAGO(\s+EN EFECTIVO)?$|^MONTO CANCELADO/i.test(desc)) continue;
       push(r, sec, fila(r.tarjeta || '', d4(m[2]), desc, (m[1] || '').trim(), m[4], m[5], m[6], m[7], m[8]));
     }
     return fin(r);
@@ -195,7 +203,7 @@ const Statement = (() => {
     const T = L.map(l => l.text);
     if (T.some(t => /TARJETA CENCOSUD SCOTIABANK/i.test(t))) return parseCencosud(T);
     if (T.some(t => /^CLIENTE CMR\b/.test(t))) return parseCMR(T);
-    if (T.some(t => /^ESTADO DE CUENTA NACIONAL DE TARJETA DE CR[EÉ]DITO/.test(t))) return parseScotia(T);
+    if (T.some(t => /^ESTADO DE CUENTA NACIONAL DE TARJETA DE CR[EÉ]DITO/i.test(t))) return parseScotia(T);
     if (T.some(t => /ESTADO DE CUENTA INTERNACIONAL/i.test(t))) return Object.assign(parseUSD(L), { banco: 'santander' });
     const find = re => { for (const t of T) { const m = re.exec(t); if (m) return m; } return null; };
     const r = { banco: 'santander', moneda: T.some(t => /MONEDA NACIONAL/i.test(t)) ? 'CLP' : (T.some(t => /MONEDA INTERNACIONAL|D[OÓ]LAR/i.test(t)) ? 'USD' : 'CLP') };
