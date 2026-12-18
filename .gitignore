@@ -1,3 +1,6 @@
 ﻿dev/
 *.pdf
+*.xls
+*.xlsx
+*.csv
 .claude/
