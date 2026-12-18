@@ -1,4 +1,4 @@
-/* Lector de estados de cuenta de tarjeta de crédito Santander (moneda nacional).
+/* Lector de estados de cuenta de tarjeta de crédito Santander (nacional en pesos e internacional en dólares).
    Usa pdf.js (global pdfjsLib). Todo ocurre en el dispositivo: el PDF y su clave
    nunca salen del teléfono. */
 const Statement = (() => {
@@ -40,8 +40,56 @@ const Statement = (() => {
     }
   }
 
+  // Estado de cuenta internacional (en dólares): montos con decimales "1.234,56".
+  const numU = s => +String(s).replace(/US\$|\s/g, '').replace(/\./g, '').replace(',', '.');
+  const USD = '(?:US\\$)?\\s*(-?[\\d.]*\\d,\\d{2})';
+  function parseUSD(L) {
+    const T = L.map(l => l.text);
+    const find = re => { for (const t of T) { const m = re.exec(t); if (m) return m; } return null; };
+    const r = { moneda: 'USD', movs: [], cargos: [] };
+    let m;
+    if ((m = find(/FECHA ESTADO DE CUENTA\s+(\d{2}\/\d{2}\/\d{4})/))) r.fecha = d4(m[1]);
+    if ((m = find(new RegExp('PER[IÍ]ODO FACTURADO DESDE\\s+' + DATE4)))) r.desde = d4(m[1]);
+    if ((m = find(new RegExp('PER[IÍ]ODO FACTURADO HASTA\\s+' + DATE4)))) r.hasta = d4(m[1]);
+    if (!r.hasta) r.hasta = r.fecha;
+    if ((m = find(new RegExp('PAGAR HASTA\\s+' + DATE4)))) r.pagarHasta = d4(m[1]);
+    if ((m = find(new RegExp('DEUDA TOTAL\\s+' + USD)))) r.total = numU(m[1]);
+    if ((m = find(new RegExp('CUPO TOTAL\\s+' + USD + '\\s+' + USD + '\\s+' + USD)))) { r.cupo = numU(m[1]); r.cupoUsado = numU(m[2]); r.cupoDisp = numU(m[3]); }
+    if ((m = find(/TARJETA DE CR[EÉ]DITO\s+X{4}\s?X{4}\s?X{4}\s?(\d{4})/))) r.tarjeta = m[1];
+    // Columnas de la tabla, para separar comercio, ciudad y país
+    let colCiudad = null, colPais = null;
+    const head = L.find(l => /\bCIUDAD\b/.test(l.text) && /PA[IÍ]S/.test(l.text));
+    if (head && head.items) for (const it of head.items) { if (/^CIUDAD/.test(it.s)) colCiudad = it.x; if (/^PA[IÍ]S/.test(it.s)) colPais = it.x; }
+    const row = new RegExp('^' + DATE4 + '\\s+(.+?)\\s+' + USD + '\\s+' + USD + '\\s*$');
+    let card = r.tarjeta || '', sec = '', on = false;
+    for (const l of L) {
+      const t = l.text;
+      if (/INFORMACI[OÓ]N DE TRANSACCIONES/.test(t)) { on = true; continue; }
+      if (/COMPROBANTE DE PAGO|^EMISOR\b/.test(t)) on = false;
+      if (!on) continue;
+      if ((m = /MOVIMIENTOS TARJETA X+-?(\d{4})/.exec(t))) { card = m[1]; sec = 'ops'; continue; }
+      if (/^1\.\s*TOTAL OPERACIONES/.test(t)) { sec = 'ops'; continue; }
+      if (/^\d\.\s*(PRODUCTOS|CARGOS)/.test(t)) { sec = 'cargos'; continue; }
+      if (!(m = row.exec(t))) continue;
+      let desc = m[2].trim(), lugar = '', pais = '';
+      if (colCiudad != null && l.items) {
+        const its = l.items.filter(i => !/^\d{2}\/\d{2}\/\d{4}$/.test(i.s) && !/^-?[\d.]*\d,\d{2}$/.test(i.s));
+        desc = its.filter(i => i.x < colCiudad - 2).map(i => i.s).join(' ').trim() || desc;
+        lugar = its.filter(i => i.x >= colCiudad - 2 && (colPais == null || i.x < colPais - 2)).map(i => i.s).join(' ').trim();
+        pais = colPais != null ? its.filter(i => i.x >= colPais - 2).map(i => i.s).join(' ').trim() : '';
+      } else if ((m.pm = /\s([A-Z]{2})$/.exec(desc))) { pais = m.pm[1]; desc = desc.slice(0, -3).trim(); }
+      if (/^MONTO CANCELADO|^PAGO\b|^ABONO\b/.test(desc)) continue;
+      const it = { card, date: d4(m[1]), desc, lugar, pais, origen: numU(m[3]), usd: numU(m[4]), sec };
+      (sec == 'cargos' ? r.cargos : r.movs).push(it);
+    }
+    r.totalOperaciones = Math.round(r.movs.reduce((a, x) => a + x.usd, 0) * 100) / 100;
+    r.ok = !!(r.hasta && (r.movs.length || r.cargos.length || r.total === 0));
+    return r;
+  }
+
   function parse(L) {
     const T = L.map(l => l.text);
+    if (T.some(t => /ESTADO DE CUENTA INTERNACIONAL/i.test(t))) return parseUSD(L);
     const find = re => { for (const t of T) { const m = re.exec(t); if (m) return m; } return null; };
     const r = { moneda: T.some(t => /MONEDA NACIONAL/i.test(t)) ? 'CLP' : (T.some(t => /MONEDA INTERNACIONAL|D[OÓ]LAR/i.test(t)) ? 'USD' : 'CLP') };
     let m;

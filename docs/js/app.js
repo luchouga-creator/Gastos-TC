@@ -10,7 +10,8 @@ const COLORS = ['#2457d6','#15aabf','#9c36b5','#f08c00','#5f3dc4','#e0b000','#20
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const fmt = n => (n < 0 ? '-$' : '$') + Math.round(Math.abs(n)).toLocaleString('es-CL');
-const fmtK = n => Math.abs(n) >= 1e6 ? '$' + (n / 1e6).toLocaleString('es-CL', {maximumFractionDigits: 1}) + 'M' : Math.abs(n) >= 1e3 ? '$' + Math.round(n / 1e3) + 'k' : fmt(n);
+const fmtU = n => (n < 0 ? '-US$ ' : 'US$ ') + Math.abs(n).toLocaleString('es-CL', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const fmtK =n => Math.abs(n) >= 1e6 ? '$' + (n / 1e6).toLocaleString('es-CL', {maximumFractionDigits: 1}) + 'M' : Math.abs(n) >= 1e3 ? '$' + Math.round(n / 1e3) + 'k' : fmt(n);
 const pad = n => String(n).padStart(2, '0');
 const ds = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 const pd = s => { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d || 1); };
@@ -32,7 +33,7 @@ function toast(t) { const e = $('#toast'); e.textContent = t; e.style.display = 
 
 /* ---------- estado ---------- */
 const S = { all: new Map(), cats: new Map(), fixed: new Map(), rules: new Map(), estados: new Map(), cfg: {},
-  cyc: null, view: 'resumen', q: '', fcat: '', loaded: false, editTx: null, editCat: null, editFix: null, catColor: COLORS[0], busy: false, reading: '' };
+  tried: new Set(), cyc: null, view: 'resumen', q: '', fcat: '', loaded: false, editTx: null, editCat: null, editFix: null, catColor: COLORS[0], busy: false, reading: '' };
 let API = LS.get('api', null);
 let OUT = LS.get('outbox', []);
 const TBL = () => ({ Movimientos: S.all, Categorias: S.cats, Fijos: S.fixed, Reglas: S.rules, Estados: S.estados });
@@ -138,6 +139,7 @@ const live = () => visible().filter(t => !t.ignore);
 const cat = id => S.cats.get(id) || S.cats.get('otros') || { name: 'Otros', color: '#adb5bd', limit: 0 };
 const catsSorted = () => [...S.cats.values()].sort((a, b) => (+a.order || 0) - (+b.order || 0) || String(a.name).localeCompare(b.name));
 const cards = () => { try { return JSON.parse(S.cfg.cards || '{}'); } catch (e) { return {}; } };
+const usdRate = () => +S.cfg.usd || 950;
 const cardName = c => c ? (cards()[c] || 'Tarjeta ••' + c) : '';
 
 function norm(m) {
@@ -256,7 +258,7 @@ function renderResumen(ci, C) {
   S.burn = { C, prev }; drawBurn();
 }
 
-function lastStmt() { return [...S.estados.values()].filter(e => e.estado == 'procesado' && e.hasta).sort((a, b) => b.hasta.localeCompare(a.hasta))[0]; }
+function lastStmt() { return [...S.estados.values()].filter(e => e.estado == 'procesado' && e.hasta && e.moneda != 'USD').sort((a, b) => b.hasta.localeCompare(a.hasta))[0]; }
 function renderLastStmt() {
   const e = lastStmt(), el = $('#laststmt');
   if (!e) { el.innerHTML = '<p class="muted">Aún no se ha leído ningún estado de cuenta.</p>'; return; }
@@ -343,12 +345,14 @@ function renderCuotas(ci) {
 
 function renderEstados() {
   const E = [...S.estados.values()].sort((a, b) => String(b.hasta || b.fecha || '').localeCompare(String(a.hasta || a.fecha || '')));
-  const P = { procesado: ['ok', 'Leído'], pendiente: ['pend', 'Pendiente'], error: ['bad', 'No se pudo leer'], omitido: ['pend', 'Moneda extranjera (no se lee)'], clave: ['bad', 'Clave incorrecta'] };
+  const P = { procesado: ['ok', 'Leído'], pendiente: ['pend', 'Pendiente'], error: ['bad', 'No se pudo leer'], omitido: ['pend', 'Sin leer'], clave: ['bad', 'Clave incorrecta'] };
   $('#stmts').innerHTML = E.length ? E.map(e => {
     const st = P[e.estado] || ['pend', e.estado || '—'], r = e.resumen || {};
-    return `<div class="stmt"><div class="top"><div><h3>${e.hasta ? 'Facturación del ' + fds(e.hasta) : 'Estado de cuenta ' + fds(e.fecha)}</h3><div class="sub">${e.desde ? 'Período ' + fds(e.desde) + ' – ' + fds(e.hasta) + ' · ' : ''}${esc(e.subject || 'Subido a mano')}</div></div><span class="pill ${st[0]}">${esc(st[1])}</span></div>` +
-      (e.estado == 'procesado' ? `<div class="grid"><div class="kpi"><span>Total facturado</span><b>${fmt(e.total || 0)}</b></div><div class="kpi"><span>Pagar hasta</span><b>${fds(e.pagarHasta)}</b></div><div class="kpi"><span>Mínimo</span><b>${fmt(e.minimo || 0)}</b></div><div class="kpi"><span>Próximo cierre</span><b>${fds(e.proxHasta)}</b></div></div><p class="sub">${r.movs || 0} movimientos: ${r.conciliadas || 0} ya estaban en la app, ${r.nuevas || 0} agregados, ${r.cuotas || 0} en cuotas actualizados.</p>` : '') +
-      (e.msgId && e.moneda != 'USD' ? `<div class="acts" style="justify-content:flex-start"><button class="btn sm" data-read="${esc(e.id)}">${e.estado == 'procesado' ? 'Volver a leer' : 'Leer ahora'}</button></div>` : '') + `</div>`;
+    return `<div class="stmt"><div class="top"><div><h3>${e.hasta ? 'Facturación del ' + fds(e.hasta) : 'Estado de cuenta ' + fds(e.fecha)}${e.moneda == 'USD' ? ' · dólares' : ''}</h3><div class="sub">${e.desde ? 'Período ' + fds(e.desde) + ' – ' + fds(e.hasta) + ' · ' : ''}${esc(e.subject || 'Subido a mano')}</div></div><span class="pill ${st[0]}">${esc(st[1])}</span></div>` +
+      (e.estado == 'procesado' && e.moneda == 'USD' ? `<div class="grid"><div class="kpi"><span>Total facturado</span><b>${fmtU(e.total || 0)}</b></div><div class="kpi"><span>Pagar hasta</span><b>${fds(e.pagarHasta)}</b></div><div class="kpi"><span>Cupo disponible</span><b>${e.cupo ? fmtU(e.cupo - (e.cupoUsado || 0)) : '—'}</b></div><div class="kpi"><span>En pesos (aprox.)</span><b>${fmt((e.total || 0) * usdRate())}</b></div></div><p class="sub">${r.movs || 0} movimientos: ${r.conciliadas || 0} ya estaban en la app, ${r.nuevas || 0} agregados.</p>` :
+       e.estado == 'procesado' ? `<div class="grid"><div class="kpi"><span>Total facturado</span><b>${fmt(e.total || 0)}</b></div><div class="kpi"><span>Pagar hasta</span><b>${fds(e.pagarHasta)}</b></div><div class="kpi"><span>Mínimo</span><b>${fmt(e.minimo || 0)}</b></div><div class="kpi"><span>Próximo cierre</span><b>${fds(e.proxHasta)}</b></div></div><p class="sub">${r.movs || 0} movimientos: ${r.conciliadas || 0} ya estaban en la app, ${r.nuevas || 0} agregados, ${r.cuotas || 0} en cuotas actualizados.</p>` : '') +
+      ((e.estado == 'error' || e.estado == 'clave') && e.nota ? `<p class="sub" style="color:var(--bad)">${esc(e.nota)}</p>` : '') +
+      (e.msgId ? `<div class="acts" style="justify-content:flex-start"><button class="btn sm" data-read="${esc(e.id)}">${e.estado == 'procesado' ? 'Volver a leer' : e.estado == 'pendiente' ? 'Leer ahora' : 'Reintentar'}</button></div>` : '') + `</div>`;
   }).join('') : `<div class="empty"><h3>Aún no hay estados de cuenta</h3><p>Pulsa Sincronizar: el servidor los busca en tu Gmail. También puedes subir un PDF.</p></div>`;
 }
 
@@ -379,12 +383,20 @@ if (window.pdfjsLib) pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.clo
 
 async function readStatement(e) {
   if (typeof Statement === 'undefined' || !window.pdfjsLib) throw new Error('No se pudo cargar el lector de PDF. Revisa la conexión.');
-  const j = await call('pdf', { id: e.id });
+  S.tried.add(e.id);
+  const fail = (estado, nota) => put('Estados', { id: e.id, estado, nota, updated: Date.now() });
   let r;
-  try { r = await Statement.read(b64bytes(j.data), LS.get('pdfpass', '')); }
-  catch (err) { if (err.code == 'password') { put('Estados', { id: e.id, estado: 'clave', updated: Date.now() }); throw err; } throw err; }
-  if (!r.ok) { put('Estados', { id: e.id, estado: 'error', updated: Date.now() }); throw new Error('El PDF no tiene el formato esperado'); }
-  reconcile(e.id, r);
+  try {
+    const j = await call('pdf', { id: e.id });
+    r = await Statement.read(b64bytes(j.data), LS.get('pdfpass', ''));
+    if (!r.ok) throw Object.assign(new Error('El PDF no tiene el formato esperado'), { code: 'format' });
+    reconcile(e.id, r);
+  } catch (err) {
+    // Sin conexión o clave mala: se reintenta después. Cualquier otro error queda anotado y no se reintenta solo.
+    if (err.code == 'password') fail('clave', 'La clave de los PDF no abre este archivo');
+    else if (err.code != 'net' && err.code != 'key') fail('error', String(err.message || err).slice(0, 200));
+    throw err;
+  }
   return r;
 }
 
@@ -392,7 +404,7 @@ async function readStatement(e) {
 function reconcile(id0, r, extra) {
   const ci = mi(r.hasta), cycKey = mk(ci);
   // El mismo estado de cuenta puede llegar dos veces (desde Gmail y subido a mano): se unen en uno solo.
-  const group = [S.estados.get(id0) || { id: id0 }].concat([...S.estados.values()].filter(x => x.id != id0 && x.moneda != 'USD' &&
+  const group = [S.estados.get(id0) || { id: id0 }].concat([...S.estados.values()].filter(x => x.id != id0 && (x.moneda || 'CLP') == (r.moneda || 'CLP') &&
     (x.hasta == r.hasta || (!x.hasta && x.fecha == r.hasta)) && (!x.tarjeta || !r.tarjeta || x.tarjeta == r.tarjeta)));
   const keepE = group.find(x => x.estado == 'procesado') || group.find(x => x.msgId) || group[0];
   const id = keepE.id, mine = new Set(group.map(x => x.id));
@@ -402,8 +414,19 @@ function reconcile(id0, r, extra) {
   const near = (a, b) => Math.abs(dd(pd(a), pd(b))) <= 2;
   const sameCard = (t, c) => (t.card || '') === c || (!t.card && t.src == 'manual');
   const all = r.movs.concat(r.cargos.map(c => Object.assign({}, c, { cargo: true })));
+  const rate = usdRate();
   all.forEach((mv, n) => {
     const sid = 's' + hash(id + '|' + n);
+    if (r.moneda == 'USD') {
+      // Si el "monto moneda origen" es mucho mayor que el monto en dólares, la compra fue en pesos: se usa ese monto.
+      const monto = mv.usd && Math.abs(mv.origen / mv.usd) > 300 ? Math.round(mv.origen) : Math.round(mv.usd * rate);
+      const ok = t => !used.has(t.id) && ncuo(t) == 1 && sameCard(t, mv.card) && (!t.stmt || mine.has(t.stmt)) &&
+        ((+t.usd && Math.abs(+t.usd - mv.usd) < 0.01) || +t.amount === monto);
+      const t = S.all.get(sid) || pool.find(t => ok(t) && t.date == mv.date) || pool.find(t => ok(t) && near(t.date, mv.date));
+      if (t) { used.add(t.id); if (t.cyc != cycKey || t.stmt != id || +t.usd != mv.usd) rows.push({ id: t.id, cyc: cycKey, stmt: id, usd: mv.usd }); if (t.id != sid) conc++; }
+      else { rows.push({ id: sid, date: mv.date, merchant: mv.desc, amount: monto, usd: mv.usd, card: mv.card, src: 'estado', cyc: cycKey, stmt: id, cat: guessCat(mv.desc), fixedId: matchFixed(mv.desc) || '', cuotas: 1, note: mv.cargo ? 'Cargo o abono del estado de cuenta en dólares' : '', created: Date.now() }); nuevas++; }
+      return;
+    }
     if (mv.cuotas) {
       const upd = { cuotas: mv.cuotas, cuotaVal: mv.valor, amount: mv.total, ini: mk(ci - (mv.cuota - 1)), stmt: id, cyc: '', defer: 0 };
       const ok = t => !used.has(t.id) && (ncuo(t) > 1 || !t.stmt) && sameCard(t, mv.card) && [mv.total, mv.origen].includes(+t.amount);
@@ -426,18 +449,21 @@ function reconcile(id0, r, extra) {
 
 async function autoRead() {
   if (S.reading || !LS.get('pdfpass', '')) return;
-  const pend = [...S.estados.values()].filter(e => e.estado == 'pendiente' && e.msgId).sort((a, b) => String(a.fecha).localeCompare(String(b.fecha)));
+  // Cada estado de cuenta se intenta una sola vez por sesión: si falla, queda marcado y no se repite en bucle.
+  const pend = [...S.estados.values()].filter(e => (e.estado == 'pendiente' || e.estado == 'omitido') && e.msgId && !S.tried.has(e.id)).sort((a, b) => String(a.fecha).localeCompare(String(b.fecha)));
   if (!pend.length) return;
-  let ok = 0;
+  let ok = 0, bad = 0;
   for (let i = 0; i < pend.length; i++) {
-    const e = pend[i];
-    if (e.moneda == 'USD') { put('Estados', { id: e.id, estado: 'omitido', updated: Date.now() }); continue; }
     S.reading = `Leyendo estados de cuenta: ${i + 1} de ${pend.length}…`; renderBanner();
-    try { await readStatement(e); ok++; }
-    catch (err) { if (err.code == 'password') { toast('La clave de los PDF no es correcta. Revísala en Ajustes.'); break; } }
+    try { await readStatement(pend[i]); ok++; }
+    catch (err) {
+      bad++;
+      if (err.code == 'password') { toast('La clave de los PDF no es correcta. Revísala en Ajustes.'); break; }
+      if (err.code == 'net' || err.code == 'key') { onErr(err); break; }
+    }
   }
   S.reading = ''; render();
-  if (ok) toast(`${ok} estado${ok == 1 ? '' : 's'} de cuenta leído${ok == 1 ? '' : 's'}`);
+  if (ok || bad) toast(`${ok} estado${ok == 1 ? '' : 's'} de cuenta leído${ok == 1 ? '' : 's'}` + (bad ? ` · ${bad} con problemas (ver Estados de cuenta)` : ''));
 }
 
 /* ---------- formularios ---------- */
@@ -554,8 +580,7 @@ $('#pdfup').addEventListener('change', async e => {
     S.reading = 'Leyendo ' + f.name + '…'; renderBanner();
     const r = await Statement.read(new Uint8Array(await f.arrayBuffer()), LS.get('pdfpass', ''));
     if (!r.ok) throw new Error('El PDF no tiene el formato de estado de cuenta esperado');
-    if (r.moneda == 'USD') throw new Error('Por ahora solo se leen estados de cuenta en pesos');
-    const ex = [...S.estados.values()].find(x => x.hasta == r.hasta && (x.tarjeta || r.tarjeta) == r.tarjeta);
+    const ex = [...S.estados.values()].find(x => x.hasta == r.hasta && (x.moneda || 'CLP') == r.moneda && (x.tarjeta || r.tarjeta) == r.tarjeta);
     const est = reconcile(ex ? ex.id : 'u' + (r.tarjeta || '') + r.hasta.replace(/-/g, ''), r, ex ? {} : { subject: 'Subido a mano: ' + f.name });
     toast(`Listo: ${est.resumen.nuevas} movimientos agregados, ${est.resumen.cuotas} cuotas actualizadas`);
   } catch (err) { toast(err.code == 'password' ? (LS.get('pdfpass', '') ? 'La clave de los PDF no es correcta' : 'El PDF tiene clave: guárdala en Ajustes') : err.message); }
