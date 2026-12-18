@@ -276,6 +276,39 @@ const Statement = (() => {
     return r;
   }
 
+  /** Lee movimientos copiados desde la web de un banco (texto pegado). Formato general por línea:
+      [fecha] descripción [n/N] monto — la fecha puede venir solo en la primera compra de cada día.
+      "+$" es un abono (se guarda en negativo). Se omiten pagos de la tarjeta, saldos y encabezados. */
+  function parsePaste(text) {
+    const out = [], skip = [];
+    let date = '';
+    const fecha = /(?:^|\s)(\d{1,2})[\/-](\d{1,2})[\/-](\d{4}|\d{2})(?=\s|$)/;
+    const monto = /([+-])?\s?\$\s?(-?[\d.]+(?:,\d{1,2})?)|(?:^|\s)([+-])?(\d{1,3}(?:\.\d{3})+|\d+)(?=\s*$)/g;
+    for (const raw of String(text || '').split(/\r?\n/)) {
+      let t = raw.replace(/\u00a0/g, ' ').replace(/\t+/g, '  ').trim();
+      if (!t) continue;
+      const f = fecha.exec(t);
+      if (f) {
+        const y = f[3].length == 2 ? '20' + f[3] : f[3];
+        date = `${y}-${f[2].padStart(2, '0')}-${f[1].padStart(2, '0')}`;
+        t = (t.slice(0, f.index) + ' ' + t.slice(f.index + f[0].length)).trim();
+      }
+      const ms = [...t.matchAll(monto)];
+      if (!ms.length || !date) { if (t) skip.push(raw); continue; }
+      const m = ms[ms.length - 1];
+      const sign = m[1] || m[3] || '';
+      const val = +String(m[2] || m[4]).replace(/\./g, '').replace(',', '.');
+      let desc = t.slice(0, m.index).trim();
+      let cuota = null, cuotas = null;
+      const c = /\s(\d{1,2})\/(\d{1,2})$/.exec(' ' + desc);
+      if (c && +c[2] >= 1 && +c[1] <= +c[2]) { cuota = +c[1]; cuotas = +c[2]; desc = desc.slice(0, -c[0].length + 1).trim(); }
+      desc = desc.replace(/\s{2,}/g, ' ').trim();
+      if (!desc || !val || /^(fecha|detalle|descripci[oó]n)\b/i.test(desc) || /^(PAGO|SALDO|MONTO CANCELADO|PAGO EN EFECTIVO|PAGO TARJETA)\b/i.test(desc) && !/\*/.test(desc)) { skip.push(raw); continue; }
+      out.push({ date, desc, monto: Math.round(sign == '+' ? -val : val), cuota, cuotas });
+    }
+    return { movs: out, skip };
+  }
+
   async function read(data, password) {
     const pdf = await open(data, password);
     const L = await lines(pdf);
@@ -284,5 +317,5 @@ const Statement = (() => {
     return r;
   }
 
-  return { read, parse, lines };
+  return { read, parse, lines, parsePaste };
 })();

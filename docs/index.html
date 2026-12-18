@@ -75,6 +75,7 @@
    <div class="tools">
     <input id="q" type="search" placeholder="Buscar comercio o nota (en todos los ciclos)" aria-label="Buscar">
     <select id="fcat" aria-label="Filtrar por categoría"><option value="">Todas las categorías</option></select>
+    <button class="btn" id="importbtn">Importar movimientos</button>
     <button class="btn dark" id="addtx">+ Agregar gasto</button>
    </div>
    <p class="sub" id="movsum" style="margin-top:12px"></p>
@@ -186,6 +187,15 @@
  <label>Categoría<select class="f" id="fix-cat"></select></label>
  <label>Palabra para reconocerlo en la tarjeta (opcional)<input class="f" id="fix-match" placeholder="NETFLIX"></label>
  <div class="acts"><button type="button" class="btn red sp" id="fix-del">Eliminar</button><button type="button" class="btn" data-close>Cancelar</button><button class="btn dark" type="submit">Guardar</button></div>
+</form></dialog>
+
+<dialog id="dimp"><form id="fimp">
+ <h2>Importar movimientos</h2>
+ <p class="sub">Copia de la web del banco los movimientos no facturados (selecciona la tabla y Ctrl+C) y pégalos aquí. Las compras que ya están en la app no se repiten.</p>
+ <label>Tarjeta<select class="f" id="imp-card"></select></label>
+ <label>Movimientos copiados<textarea class="f" id="imp-text" rows="9" placeholder="17/12/2026   STARKEN   -$21.760" style="font:13px/1.4 ui-monospace,monospace;resize:vertical"></textarea></label>
+ <div id="imp-sum" class="sub" style="min-height:2.6em"></div>
+ <div class="acts"><button type="button" class="btn" data-close>Cancelar</button><button class="btn dark" type="submit" id="imp-go" disabled>Importar</button></div>
 </form></dialog>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js" defer></script>

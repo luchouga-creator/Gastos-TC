@@ -429,7 +429,7 @@ function reconcile(id0, r, extra) {
   const pool = [...S.all.values()], used = new Set(), rows = [];
   let nuevas = 0, conc = 0, cuo = 0;
   const near = (a, b) => Math.abs(dd(pd(a), pd(b))) <= 2;
-  const sameCard = (t, c) => (t.card || '') === c || (!t.card && t.src == 'manual');
+  const sameCard = (t, c) => (t.card || '') === c || (!t.card && (t.src == 'manual' || t.src == 'pegado'));
   const all = r.movs.concat(r.cargos.map(c => Object.assign({}, c, { cargo: true })));
   const rate = usdRate();
   all.forEach((mv, n) => {
@@ -445,7 +445,7 @@ function reconcile(id0, r, extra) {
       return;
     }
     if (mv.cuotas) {
-      const upd = { cuotas: mv.cuotas, cuotaVal: mv.valor, amount: mv.total, ini: mk(ci - (mv.cuota - 1)), stmt: id, cyc: '', defer: 0 };
+      const upd = { cuotas: mv.cuotas, cuotaVal: mv.valor, amount: mv.total, ini: mk(ci - (mv.cuota - 1)), stmt: id, cyc: '', defer: 0, card: mv.card };
       const ok = t => !used.has(t.id) && (ncuo(t) > 1 || !t.stmt) && sameCard(t, mv.card) && [mv.total, mv.origen].includes(+t.amount);
       const t = S.all.get(sid) || pool.find(t => ok(t) && t.date == mv.date) || pool.find(t => ok(t) && near(t.date, mv.date));
       if (t) { used.add(t.id); rows.push(Object.assign({ id: t.id }, upd)); if (t.id != sid) conc++; }
@@ -454,7 +454,7 @@ function reconcile(id0, r, extra) {
     } else {
       const ok = t => !used.has(t.id) && ncuo(t) == 1 && sameCard(t, mv.card) && +t.amount === mv.monto && (!t.stmt || mine.has(t.stmt));
       const t = S.all.get(sid) || pool.find(t => ok(t) && t.date == mv.date) || pool.find(t => ok(t) && near(t.date, mv.date));
-      if (t) { used.add(t.id); if (t.cyc != cycKey || t.stmt != id) rows.push({ id: t.id, cyc: cycKey, stmt: id }); if (t.id != sid) conc++; }
+      if (t) { used.add(t.id); if (t.cyc != cycKey || t.stmt != id || !t.card) rows.push({ id: t.id, cyc: cycKey, stmt: id, card: t.card || mv.card }); if (t.id != sid) conc++; }
       else { rows.push({ id: sid, date: mv.date, merchant: mv.desc, amount: mv.monto, card: mv.card, src: 'estado', cyc: cycKey, stmt: id, cat: guessCat(mv.desc), fixedId: matchFixed(mv.desc) || '', cuotas: 1, note: mv.cargo ? 'Cargo o abono del estado de cuenta' : '', created: Date.now() }); nuevas++; }
     }
   });
@@ -497,7 +497,7 @@ function openTx(t, preset) {
   $('#tx-date').value = v.date; $('#tx-merchant').value = v.merchant; $('#tx-amount').value = v.amount; $('#tx-cuotas').value = v.cuotas || 1; $('#tx-cval').value = v.cuotaVal || '';
   ds2.value = String(defer); $('#tx-fixed').value = v.fixedId || ''; $('#tx-note').value = v.note || ''; $('#tx-ignore').checked = !!v.ignore; $('#tx-remember').checked = !!t;
   $('#tx-del').style.display = t ? '' : 'none'; $('#tx-del').dataset.ask = ''; $('#tx-del').textContent = 'Eliminar';
-  const src = { ifttt: 'Importado desde la notificación de Santander', estado: 'Importado desde el estado de cuenta', manual: 'Ingresado a mano' };
+  const src = { ifttt: 'Importado desde la notificación de Santander', estado: 'Importado desde el estado de cuenta', manual: 'Ingresado a mano', pegado: 'Importado desde los movimientos copiados del banco' };
   $('#tx-info').textContent = t ? [src[t.src] || '', t.time, t.card ? cardName(t.card) : '', t.by ? 'por ' + t.by : '', t.stmt ? 'cuadrado con el estado de cuenta' : ''].filter(Boolean).join(' · ') : '';
   if (!t && !preset) $('#tx-cat').value = guessCat('');
   $('#dtx').showModal();
@@ -602,6 +602,51 @@ $('#pdfup').addEventListener('change', async e => {
     toast(`Listo: ${est.resumen.nuevas} movimientos agregados, ${est.resumen.cuotas} cuotas actualizadas`);
   } catch (err) { toast(err.code == 'password' ? (LS.get('pdfpass', '') ? 'La clave de los PDF no es correcta' : 'El PDF tiene clave: guárdala en Ajustes') : err.message); }
   finally { S.reading = ''; render(); }
+});
+
+/* ---------- importar movimientos pegados desde la web del banco ---------- */
+/** Cruza los movimientos pegados con los que ya hay (IFTTT, estados de cuenta, importaciones anteriores).
+    Una compra ya existe si coincide el monto, la fecha (±2 días) y la tarjeta (o alguna de las dos no la indica). */
+function planImport(movs, card) {
+  const pool = [...S.all.values()].filter(t => t.date), used = new Set(), rows = [], seen = {};
+  let existentes = 0;
+  const near = (a, b) => Math.abs(dd(pd(a), pd(b))) <= 2;
+  for (const mv of movs) {
+    const amount = mv.monto;
+    const ok = t => !used.has(t.id) && +t.amount === amount && (!card || !t.card || t.card === card);
+    const t = pool.find(t => ok(t) && t.date == mv.date) || pool.find(t => ok(t) && near(t.date, mv.date));
+    if (t) { used.add(t.id); existentes++; if (card && !t.card) rows.push({ id: t.id, card }); continue; }
+    const k = [card, mv.date, mv.desc, mv.monto].join('|'); seen[k] = (seen[k] || 0) + 1;
+    rows.push({ id: 'p' + hash(k + '|' + seen[k]), src: 'pegado', date: mv.date, merchant: mv.desc, amount, card: card || '',
+      cuotas: mv.cuotas > 1 ? mv.cuotas : 1, cuotaVal: mv.cuotas > 1 ? Math.round(amount / mv.cuotas) : '',
+      cat: guessCat(mv.desc), fixedId: matchFixed(mv.desc) || '', note: amount < 0 ? 'Abono o devolución' : '', by: LS.get('me', ''), created: Date.now() });
+  }
+  return { rows, nuevos: rows.filter(r => r.src == 'pegado'), existentes };
+}
+function previewImport() {
+  const { movs, skip } = Statement.parsePaste($('#imp-text').value);
+  S.imp = movs.length ? planImport(movs, $('#imp-card').value) : null;
+  $('#imp-go').disabled = !(S.imp && S.imp.rows.length);
+  if (!movs.length) { $('#imp-sum').textContent = $('#imp-text').value.trim() ? 'No reconocí movimientos en el texto. Revisa que incluya la fecha y el monto.' : ''; return; }
+  const ds = movs.map(m => m.date).sort(), tot = S.imp.nuevos.reduce((a, r) => a + r.amount, 0);
+  $('#imp-sum').innerHTML = `Leí <b>${movs.length}</b> movimientos del ${fds(ds[0])} al ${fds(ds[ds.length - 1])}. ` +
+    `<b>${S.imp.existentes}</b> ya estaban en la app y se agregarán <b>${S.imp.nuevos.length}</b> (${fmt(tot)}).` +
+    (skip.length ? ` Se omitieron ${skip.length} líneas (pagos, saldos o encabezados).` : '');
+}
+$('#importbtn').onclick = () => {
+  const cs = [...new Set([...S.all.values()].map(t => t.card).concat([...S.estados.values()].map(e => e.tarjeta)).filter(Boolean))].sort();
+  $('#imp-card').innerHTML = '<option value="">No sé / varias tarjetas</option>' + cs.map(c => `<option value="${esc(c)}">${esc(cardName(c))}</option>`).join('');
+  $('#imp-text').value = ''; $('#imp-sum').textContent = ''; $('#imp-go').disabled = true;
+  $('#dimp').showModal();
+};
+$('#imp-text').addEventListener('input', previewImport);
+$('#imp-card').addEventListener('change', previewImport);
+$('#fimp').addEventListener('submit', e => {
+  e.preventDefault(); if (!S.imp || !S.imp.rows.length) return;
+  const n = S.imp.nuevos.length;
+  save({ table: 'Movimientos', rows: S.imp.rows });
+  $('#dimp').close(); S.imp = null;
+  toast(`${n} movimiento${n == 1 ? '' : 's'} agregado${n == 1 ? '' : 's'}`);
 });
 
 $('#copycsv').onclick = async () => {
