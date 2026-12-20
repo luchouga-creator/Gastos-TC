@@ -100,6 +100,7 @@ async function load(quiet) {
     S.err = null;
     render();
     dedupCuotas();
+    mallFix();
     autoRead();
   } catch (e) { onErr(e, quiet); }
 }
@@ -123,6 +124,13 @@ function dedupCuotas() {
   bad.forEach(t => hide.push({ id: t.id, hidden: true, ignore: true }));
   const reread = [...new Set(bad.map(t => t.stmt))].map(id => S.estados.get(id)).filter(e => e && e.msgId).map(e => ({ id: e.id, estado: 'pendiente' }));
   if (hide.length) save([{ table: 'Movimientos', rows: hide }, { table: 'Estados', rows: reread }]);
+}
+/** Clasifica por monto las compras de comercios de mall (también las que trae el servidor desde IFTTT),
+    salvo las que cambiaste a mano. */
+function mallFix() {
+  const rows = live().filter(t => t.tipo != 'ingreso' && t.src != 'cuenta' && !t.catManual && ncuo(t) == 1 && isMall(t.merchant) && mallCat(t.amount) && t.cat != mallCat(t.amount))
+    .map(t => ({ id: t.id, cat: mallCat(t.amount) }));
+  if (rows.length) save({ table: 'Movimientos', rows });
 }
 function onErr(e, quiet) {
   S.err = e;
@@ -175,7 +183,13 @@ function norm(m) {
     .replace(/[^A-Z0-9]+/g, ' ').trim();
 }
 const ruleKey = m => norm(m).replace(/ /g, '_').slice(0, 80) || 'x';
-function guessCat(m) {
+/* Comercios de mall: el banco muestra el nombre del mall para locales distintos (estacionamiento, patio de comidas,
+   kioscos). Hasta $3.000 suele ser el estacionamiento; sobre eso, una compra en el mall. */
+const MALL_PARK = 3000;
+const isMall = m => / MALL /.test(' ' + norm(m) + ' ');
+const mallCat = a => { const id = +a > 0 && +a <= MALL_PARK ? 'bencina' : 'compras'; return S.cats.has(id) ? id : ''; };
+function guessCat(m, amount) {
+  if (amount != null && isMall(m) && mallCat(amount)) return mallCat(amount);
   const r = S.rules.get(ruleKey(m)); if (r && S.cats.has(r.cat)) return r.cat;
   const N = ' ' + norm(m) + ' ';
   for (const c of catsSorted()) for (const k of String(c.kw || '').split(',')) { const w = norm(k); if (w && N.includes(' ' + w + ' ')) return c.id; }
@@ -523,7 +537,7 @@ function reconcile(id0, r, extra) {
         ((+t.usd && Math.abs(+t.usd - mv.usd) < 0.01) || +t.amount === monto);
       const t = mine0 || pool.find(t => ok(t) && t.date == mv.date) || pool.find(t => ok(t) && near(t.date, mv.date));
       if (t) { used.add(t.id); if (t.cyc != cycKey || t.stmt != id || +t.usd != mv.usd) rows.push({ id: t.id, cyc: cycKey, stmt: id, usd: mv.usd }); if (t.id != sid) conc++; }
-      else { rows.push({ id: sid, date: mv.date, merchant: mv.desc, amount: monto, usd: mv.usd, card: mv.card, src: 'estado', cyc: cycKey, stmt: id, cat: guessCat(mv.desc), fixedId: matchFixed(mv.desc) || '', cuotas: 1, note: mv.cargo ? 'Cargo o abono del estado de cuenta en dólares' : '', created: Date.now() }); nuevas++; }
+      else { rows.push({ id: sid, date: mv.date, merchant: mv.desc, amount: monto, usd: mv.usd, card: mv.card, src: 'estado', cyc: cycKey, stmt: id, cat: guessCat(mv.desc, monto), fixedId: matchFixed(mv.desc) || '', cuotas: 1, note: mv.cargo ? 'Cargo o abono del estado de cuenta en dólares' : '', created: Date.now() }); nuevas++; }
       return;
     }
     if (mv.cuotas) {
@@ -538,7 +552,7 @@ function reconcile(id0, r, extra) {
       const t = mine0 || pool.find(t => ok(t) && t.date == mv.date) || pool.find(t => ok(t) && near(t.date, mv.date));
       if (t && t === mine0 && (ncuo(t) > 1 || +t.amount !== mv.monto || t.hidden)) { used.add(t.id); rows.push({ id: t.id, amount: mv.monto, cuotas: 1, cuotaVal: '', ini: '', defer: 0, cyc: cycKey, stmt: id, hidden: '', ignore: '', note: mv.cargo ? 'Cargo o abono del estado de cuenta' : '' }); }
       else if (t) { used.add(t.id); if (t.cyc != cycKey || t.stmt != id || !t.card) rows.push({ id: t.id, cyc: cycKey, stmt: id, card: t.card || mv.card }); if (t.id != sid) conc++; }
-      else { rows.push({ id: sid, date: mv.date, merchant: mv.desc, amount: mv.monto, card: mv.card, src: 'estado', cyc: cycKey, stmt: id, cat: guessCat(mv.desc), fixedId: matchFixed(mv.desc) || '', cuotas: 1, note: mv.cargo ? 'Cargo o abono del estado de cuenta' : '', created: Date.now() }); nuevas++; }
+      else { rows.push({ id: sid, date: mv.date, merchant: mv.desc, amount: mv.monto, card: mv.card, src: 'estado', cyc: cycKey, stmt: id, cat: guessCat(mv.desc, mv.monto), fixedId: matchFixed(mv.desc) || '', cuotas: 1, note: mv.cargo ? 'Cargo o abono del estado de cuenta' : '', created: Date.now() }); nuevas++; }
     }
   });
   const est = Object.assign({ id, estado: 'procesado', fecha: r.fecha, desde: r.desde, hasta: r.hasta, proxDesde: r.proxDesde, proxHasta: r.proxHasta, pagarHasta: r.pagarHasta, total: r.total, minimo: r.minimo, cupo: r.cupo, cupoUsado: r.cupoUsado, saldoCuotas: r.saldoCuotas, vencimientos: r.vencimientos || [], tarjeta: r.tarjeta, moneda: r.moneda, banco: r.banco || 'santander', resumen: (nuevas || !keepE.resumen) ? { movs: all.length, nuevas, conciliadas: conc, cuotas: cuo } : keepE.resumen, updated: Date.now() },
@@ -594,9 +608,11 @@ $('#ftx').addEventListener('submit', e => {
   const tmp = Object.assign({}, t || {}, d);
   d.defer = defer; d.ini = n > 1 ? mk(base(tmp) + defer) : '';
   const ops = [];
+  if (t && t.cat != d.cat) d.catManual = true; // la elección a mano manda sobre las reglas automáticas
   if (t) ops.push({ table: 'Movimientos', rows: [Object.assign({ id: t.id }, d)] });
   else ops.push({ table: 'Movimientos', rows: [Object.assign({ id: 'm' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), src: 'manual', by: LS.get('me', ''), created: Date.now() }, d)] });
-  if ($('#tx-remember').checked && d.merchant && (!t || t.cat != d.cat)) {
+  // En comercios de mall no se recuerda el comercio: el mismo nombre se usa para locales distintos.
+  if ($('#tx-remember').checked && d.merchant && !isMall(d.merchant) && (!t || t.cat != d.cat)) {
     const k = ruleKey(d.merchant);
     ops.push({ table: 'Reglas', rows: [{ id: k, cat: d.cat, m: d.merchant }] });
     if (t) { const o = visible().filter(x => x.id != t.id && ruleKey(x.merchant) == k && x.cat != d.cat); if (o.length) { ops.push({ table: 'Movimientos', rows: o.map(x => ({ id: x.id, cat: d.cat })) }); toast(`También se movieron ${o.length} compra(s) de ese comercio`); } }
@@ -720,7 +736,7 @@ function planImport(movs, card) {
     const k = [card, mv.date, mv.desc, mv.monto].join('|'); seen[k] = (seen[k] || 0) + 1;
     rows.push({ id: 'p' + hash(k + '|' + seen[k]), src: 'pegado', date: mv.date, merchant: mv.desc, amount, card: card || '',
       cuotas: mv.cuotas > 1 ? mv.cuotas : 1, cuotaVal: mv.cuotas > 1 ? Math.round(amount / mv.cuotas) : '',
-      cat: guessCat(mv.desc), fixedId: matchFixed(mv.desc) || '', note: amount < 0 ? 'Abono o devolución' : '', by: LS.get('me', ''), created: Date.now() });
+      cat: guessCat(mv.desc, amount), fixedId: matchFixed(mv.desc) || '', note: amount < 0 ? 'Abono o devolución' : '', by: LS.get('me', ''), created: Date.now() });
   }
   return { rows, nuevos: rows.filter(r => r.src == 'pegado'), existentes };
 }
