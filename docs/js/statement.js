@@ -361,7 +361,42 @@ const Statement = (() => {
   /** Lee movimientos copiados desde la web de un banco (texto pegado). Formato general por línea:
       [fecha] descripción [n/N] monto — la fecha puede venir solo en la primera compra de cada día.
       "+$" es un abono (se guarda en negativo). Se omiten pagos de la tarjeta, saldos y encabezados. */
+  /** Web de Cencosud Scotiabank: al copiar la tabla queda un dato por línea (fecha, comercio, tipo de tarjeta,
+      cuotas, tasa, monto) con líneas de imágenes entre medio. Un "+" en el monto es un abono o devolución. */
+  function parseVertical(lines) {
+    const out = [], skip = [];
+    const isDate = /^(\d{1,2})[\/-](\d{1,2})[\/-](\d{4}|\d{2})$/;
+    let cur = null;
+    const close = () => {
+      if (!cur) return;
+      if (cur.monto == null || !cur.desc || /^(PAGO|SALDO|MONTO CANCELADO|PAGO EN EFECTIVO|PAGO TARJETA)\b/i.test(cur.desc)) skip.push(cur.raw.join(' · '));
+      else out.push({ date: cur.date, desc: cur.desc, monto: cur.monto, cuota: cur.cuota, cuotas: cur.cuotas });
+      cur = null;
+    };
+    for (const raw of lines) {
+      const t = raw.replace(/\u00a0/g, ' ').trim();
+      if (!t || /^imagen\b/i.test(t)) continue;
+      const f = isDate.exec(t);
+      if (f) { close(); const y = f[3].length == 2 ? '20' + f[3] : f[3]; cur = { date: `${y}-${f[2].padStart(2, '0')}-${f[1].padStart(2, '0')}`, desc: '', monto: null, cuota: null, cuotas: null, raw: [t] }; continue; }
+      if (!cur) { skip.push(raw); continue; }
+      cur.raw.push(t);
+      const m = /^([+-])?\s?\$\s?([\d.]+(?:,\d{1,2})?)$/.exec(t);
+      if (m) { const v = Math.round(+m[2].replace(/\./g, '').replace(',', '.')); cur.monto = m[1] == '+' ? -v : v; continue; }
+      if (/^[\d.,]+\s?%$/.test(t) || /^(titular|adicional)\b/i.test(t)) continue;
+      const c = /^(\d{1,2})(?:\s*\/\s*(\d{1,2}))?$/.exec(t);
+      if (c && cur.desc) { const a = +c[1], b = +c[2] || 0; if (b) { cur.cuota = a; cur.cuotas = b; } else if (a > 1) cur.cuotas = a; continue; }
+      if (!cur.desc) cur.desc = t.replace(/,\s*[^,]+,\s*(cl|chl|chile)$/i, '').replace(/\s{2,}/g, ' ').trim().toUpperCase();
+    }
+    close();
+    return { movs: out, skip };
+  }
+
   function parsePaste(text) {
+    const lines = String(text || '').split(/\r?\n/);
+    // Formato de un dato por línea: varias líneas que son solo una fecha y varias que son solo un monto.
+    const soloFecha = lines.filter(l => /^\s*\d{1,2}[\/-]\d{1,2}[\/-](\d{4}|\d{2})\s*$/.test(l)).length;
+    const soloMonto = lines.filter(l => /^\s*[+-]?\s?\$\s?[\d.]+(,\d{1,2})?\s*$/.test(l)).length;
+    if (soloFecha >= 2 && soloMonto >= soloFecha * 0.8) return parseVertical(lines);
     const out = [], skip = [];
     let date = '';
     const fecha = /(?:^|\s)(\d{1,2})[\/-](\d{1,2})[\/-](\d{4}|\d{2})(?=\s|$)/;
