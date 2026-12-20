@@ -722,8 +722,10 @@ $('#pdfup').addEventListener('change', async e => {
     Una compra ya existe si coincide el monto, la fecha (±2 días) y la tarjeta (o alguna de las dos no la indica). */
 function planImport(movs, card) {
   const pool = [...S.all.values()].filter(t => t.date && t.src != 'cuenta'), used = new Set(), rows = [], seen = {};
-  let existentes = 0;
+  let existentes = 0, recuperados = 0;
   const near = (a, b) => Math.abs(dd(pd(a), pd(b))) <= 2;
+  // Una compra eliminada (oculta) que el banco sí muestra se recupera; las copias que la app ocultó por duplicadas, no.
+  const shown = pool.filter(t => !t.hidden), back = pool.filter(t => t.hidden && ncuo(t) == 1 && t.note != 'Duplicado oculto'), rest = pool.filter(t => t.hidden && !back.includes(t));
   // Titular y adicionales de Santander salen juntos en la web del banco: cualquier tarjeta Santander cuenta como la misma.
   const stdr = new Set([...S.all.values()].filter(t => t.src == 'ifttt' && t.card).map(t => t.card)
     .concat([...S.estados.values()].filter(e => (e.banco || 'santander') == 'santander' && e.tipo != 'cuenta' && e.tarjeta).map(e => String(e.tarjeta))));
@@ -731,14 +733,16 @@ function planImport(movs, card) {
   for (const mv of movs) {
     const amount = mv.monto;
     const ok = t => !used.has(t.id) && +t.amount === amount && (!card || !t.card || sameAcct(t.card));
-    const t = pool.find(t => ok(t) && t.date == mv.date) || pool.find(t => ok(t) && near(t.date, mv.date));
+    const find = L => L.find(t => ok(t) && t.date == mv.date) || L.find(t => ok(t) && near(t.date, mv.date));
+    const t = find(shown) || find(back) || find(rest);
+    if (t && back.includes(t)) { used.add(t.id); recuperados++; rows.push({ id: t.id, hidden: '', ignore: '', card: t.card || card }); continue; }
     if (t) { used.add(t.id); existentes++; if (card && !t.card) rows.push({ id: t.id, card }); continue; }
     const k = [card, mv.date, mv.desc, mv.monto].join('|'); seen[k] = (seen[k] || 0) + 1;
     rows.push({ id: 'p' + hash(k + '|' + seen[k]), src: 'pegado', date: mv.date, merchant: mv.desc, amount, card: card || '',
       cuotas: mv.cuotas > 1 ? mv.cuotas : 1, cuotaVal: mv.cuotas > 1 ? Math.round(amount / mv.cuotas) : '',
       cat: guessCat(mv.desc, amount), fixedId: matchFixed(mv.desc) || '', note: amount < 0 ? 'Abono o devolución' : '', by: LS.get('me', ''), created: Date.now() });
   }
-  return { rows, nuevos: rows.filter(r => r.src == 'pegado'), existentes };
+  return { rows, nuevos: rows.filter(r => r.src == 'pegado'), existentes, recuperados };
 }
 /* Cartola de la cuenta corriente: los pagos de tarjetas y los traspasos entre cuentas propias no se cuentan
    (las compras ya están en cada tarjeta); los abonos son ingresos; el resto suma a las categorías del ciclo. */
@@ -843,6 +847,7 @@ function previewImport() {
   const ds = movs.map(m => m.date).sort(), tot = S.imp.nuevos.reduce((a, r) => a + r.amount, 0);
   $('#imp-sum').innerHTML = `Leí <b>${movs.length}</b> movimientos del ${fds(ds[0])} al ${fds(ds[ds.length - 1])}. ` +
     `<b>${S.imp.existentes}</b> ya estaban en la app y se agregarán <b>${S.imp.nuevos.length}</b> (${fmt(tot)}).` +
+    (S.imp.recuperados ? ` Además se recuperarán <b>${S.imp.recuperados}</b> que estaban eliminadas en la app: ${S.imp.rows.filter(r => r.hidden === '').map(r => esc((S.all.get(r.id) || {}).merchant || '') + ' ' + fmt(+(S.all.get(r.id) || {}).amount || 0)).join(', ')}.` : '') +
     (skip.length ? ` Se omitieron ${skip.length} líneas (pagos, saldos o encabezados).` : '');
 }
 $('#importbtn').onclick = () => {
