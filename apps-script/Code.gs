@@ -303,7 +303,8 @@ function sincronizar() {
     const vistos = new Set(estados.map(e => e.msgId));
     const nuevosEst = [];
     BANCOS.forEach(b => {
-      listarMensajes_('from:' + b.de + ' has:attachment filename:pdf newer_than:400d', 200).forEach(id => {
+      // "reenvio": el mismo correo reenviado a mano desde otra cuenta (llega con otro remitente, se reconoce por el asunto).
+      listarMensajes_('{from:' + b.de + (b.reenvio ? ' subject:"' + b.reenvio + '"' : '') + '} has:attachment filename:pdf newer_than:400d', 200).forEach(id => {
         if (vistos.has(id)) return;
         const msg = Gmail.Users.Messages.get('me', id, { format: 'full' });
         const asunto = ((msg.payload.headers || []).find(h => h.name === 'Subject') || {}).value || '';
@@ -331,11 +332,11 @@ function sincronizar() {
 const BANCOS = [
   { id: 'santander', de: 'mensajeria@santander.cl', asunto: /tarjeta|estado de cuenta/i },
   { id: 'cencosud', de: 'notificaciones@cencosudscotiabank.cl' },
-  { id: 'scotiabank', de: 'scotiabank@eeccdigital.cl' },
+  { id: 'scotiabank', de: 'scotiabank@eeccdigital.cl', reenvio: 'Estado de cuenta tarjeta de crédito Visa Scotiabank', asunto: /Visa Scotiabank|estado de cuenta/i },
   { id: 'cmr', de: 'EstadodeCuenta@cmr.cl' },
   // Cartolas mensuales de cuenta corriente (no son de tarjeta: no definen ciclos).
-  { id: 'santander', tipo: 'cuenta', de: 'mensajeria@santander.cl', asunto: /^Cuenta Corriente/i },
-  { id: 'scotiabank', tipo: 'cuenta', de: 'cartolas.info@scotiabank.cl', asunto: /cartola/i }
+  { id: 'santander', tipo: 'cuenta', de: 'mensajeria@santander.cl', asunto: /^Cuenta Corriente|^Cartola Mensual de Cuentas/i },
+  { id: 'scotiabank', tipo: 'cuenta', de: 'cartolas.info@scotiabank.cl', reenvio: 'Cartola Scotiabank', asunto: /^(\w{2,3}:\s*)*Cartola Scotiabank/i }
 ];
 
 /** Fecha del estado de cuenta según el nombre del archivo: ..._20261124.pdf (Santander) o ..._21102026.pdf (Scotiabank). */

@@ -207,12 +207,14 @@ const Statement = (() => {
   /** Cartola de cuenta corriente Santander (PDF mensual por correo). Cargo, abono y saldo se distinguen por la columna. */
   function parseCartolaSantander(L) {
     const T = L.map(l => l.text);
-    const per = T.map(t => /(\d{2})\/(\d{2})\/(\d{4})\s+(\d{2})\/(\d{2})\/(\d{4})\s+\d+\s+de\s+\d+/.exec(t)).find(Boolean);
+    const per = T.map(t => /(\d{2})\/(\d{2})\/(\d{4})\s+(\d{2})\/(\d{2})\/(\d{4})\s+\d+\s+de\s+\d+/i.exec(t)).find(Boolean);
     const r = { ok: false, kind: 'cuenta', banco: 'Santander', tipo: 'Cuenta corriente', moneda: 'CLP', movs: [] };
     if (!per) return r;
     r.desde = `${per[3]}-${per[2]}-${per[1]}`; r.hasta = `${per[6]}-${per[5]}-${per[4]}`;
-    const iC = T.findIndex(t => /^CUENTA CORRIENTE/i.test(t));
-    if (iC >= 0) r.titular = nombrePrimero((T[iC + 1] || '').trim());
+    // El nombre va cerca del encabezado "CUENTA CORRIENTE" (antes o después del número de cuenta, según el año del formato).
+    const iC = T.findIndex(t => /CUENTA CORRIENTE/i.test(t));
+    const tit = iC >= 0 && T.slice(iC + 1, iC + 4).find(t => /^[A-ZÁÉÍÓÚÑ]+(\s+[A-ZÁÉÍÓÚÑ]+){2,}$/.test(t.trim()));
+    if (tit) r.titular = nombrePrimero(tit.trim());
     const num = T.map(t => /^(\d-\d{3}-\d{2}-\d{5}-\d)\b/.exec(t)).find(Boolean); r.cuenta = num ? num[1].replace(/\D/g, '') : '';
     let col = null, on = false;
     const n = s => +s.replace(/\./g, '').replace(',', '.');
@@ -232,7 +234,7 @@ const Statement = (() => {
         if (/^-?[\d.]+(,\d+)?$/.test(it.s) && /\./.test(it.s) || (/^\d{1,3}$/.test(it.s) && mid > col.c - half)) {
           if (mid > col.a + half) m.saldo = n(it.s); else if (mid > col.c + half) m.abono = n(it.s); else if (mid > col.c - half) m.cargo = n(it.s); else desc.push(it.s);
         } else if (k == 0) { const s = it.s.replace(/^\d{2}\/\d{2}\s*/, '').split(/\s+/); s.shift(); if (s.length) desc.push(s.join(' ')); }
-        else if (it.x < col.c - half - 20 && !(it.x > 300 && /^\d+$/.test(it.s))) desc.push(it.s);
+        else if (it.x >= 108 && it.x < col.c - half - 20 && !(it.x > 300 && /^\d+$/.test(it.s))) desc.push(it.s);
       });
       m.desc = desc.join(' ').replace(/\s+/g, ' ').trim().replace(/(?<!N°\s?)\s\d{6,8}$/, '');
       if (m.desc && (m.cargo || m.abono)) r.movs.push(m);
@@ -280,7 +282,7 @@ const Statement = (() => {
   function parse(L) {
     const T = L.map(l => l.text);
     if (T.some(t => /^ESTADO DE CUENTA CORRIENTE/i.test(t)) && T.some(t => /SCOTIABANK/i.test(t) || /^SR\(A\):/i.test(t))) return parseCartolaScotia(L);
-    if (T.some(t => /CARTOLA DESDE HASTA/i.test(t)) && T.some(t => /^CUENTA CORRIENTE/i.test(t))) return parseCartolaSantander(L);
+    if (T.some(t => /CARTOLA DESDE HASTA/i.test(t)) && T.some(t => /^CUENTA CORRIENTE|CUENTA CORRIENTE ML/i.test(t))) return parseCartolaSantander(L);
     if (T.some(t => /TARJETA CENCOSUD SCOTIABANK/i.test(t))) return parseCencosud(T);
     if (T.some(t => /^CLIENTE CMR\b/.test(t))) return parseCMR(T);
     if (T.some(t => /^ESTADO DE CUENTA NACIONAL DE TARJETA DE CR[EÉ]DITO/i.test(t))) return parseScotia(T);

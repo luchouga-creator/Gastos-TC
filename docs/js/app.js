@@ -369,7 +369,7 @@ function renderCuotas(ci) {
 }
 
 function renderEstados() {
-  const E = [...S.estados.values()].sort((a, b) => String(b.hasta || b.fecha || '').localeCompare(String(a.hasta || a.fecha || '')));
+  const E = [...S.estados.values()].filter(e => e.estado != 'otra').sort((a, b) => String(b.hasta || b.fecha || '').localeCompare(String(a.hasta || a.fecha || '')));
   const P = { procesado: ['ok', 'Leído'], pendiente: ['pend', 'Pendiente'], error: ['bad', 'No se pudo leer'], omitido: ['pend', 'Sin leer'], clave: ['bad', 'Clave incorrecta'] };
   $('#stmts').innerHTML = E.length ? E.map(e => {
     const st = P[e.estado] || ['pend', e.estado || '—'], r = e.resumen || {};
@@ -427,6 +427,8 @@ async function readStatement(e) {
   try {
     const j = await call('pdf', { id: e.id });
     r = await Statement.read(b64bytes(j.data), LS.get('pdfpass', ''));
+    // Un correo de cartolas puede traer también la de otras cuentas (Cuentamática, vista): se deja de lado sin error.
+    if (e.tipo == 'cuenta' && r.kind != 'cuenta') { put('Estados', { id: e.id, estado: 'otra', nota: 'No es la cartola de la cuenta corriente', updated: Date.now() }); return Object.assign(r, { movs: r.movs || [] }); }
     if (!r.ok) throw Object.assign(new Error('El PDF no tiene el formato esperado (' + (!r.hasta ? 'no encontré la fecha de cierre' : 'no encontré movimientos') + ', ' + (r._lines || []).length + ' líneas de texto)'), { code: 'format' });
     if (r.kind == 'cuenta') cartolaEstado(e.id, r); else reconcile(e.id, r);
   } catch (err) {
