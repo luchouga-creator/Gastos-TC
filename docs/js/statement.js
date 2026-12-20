@@ -34,7 +34,9 @@ const Statement = (() => {
 
   // Cada banco puede usar una clave distinta: se aceptan varias separadas por coma o espacio y se prueban en orden.
   async function open(data, password) {
-    const claves = String(password || '').split(/[\s,;]+/).filter(Boolean);
+    let claves = String(password || '').split(/[\s,;]+/).filter(Boolean);
+    // La cartola de Scotiabank usa solo los últimos 4 dígitos: se prueban también, sin pedir otra clave.
+    claves = [...new Set(claves.concat(claves.filter(c => c.length > 4).map(c => c.slice(-4))))];
     for (const pw of claves.length ? claves : [undefined]) {
       try { return await pdfjsLib.getDocument({ data: data.slice(0), password: pw }).promise; }
       catch (e) { if (!e || e.name != 'PasswordException') throw e; }
@@ -199,8 +201,86 @@ const Statement = (() => {
     return fin(r);
   }
 
+  /** Las cartolas escriben "APELLIDO APELLIDO NOMBRE NOMBRE": se deja nombre primero, como en el resto de la app. */
+  const nombrePrimero = s => { const w = s.split(/\s+/); return w.length == 4 ? [w[2], w[3], w[0], w[1]].join(' ') : s; };
+
+  /** Cartola de cuenta corriente Santander (PDF mensual por correo). Cargo, abono y saldo se distinguen por la columna. */
+  function parseCartolaSantander(L) {
+    const T = L.map(l => l.text);
+    const per = T.map(t => /(\d{2})\/(\d{2})\/(\d{4})\s+(\d{2})\/(\d{2})\/(\d{4})\s+\d+\s+de\s+\d+/.exec(t)).find(Boolean);
+    const r = { ok: false, kind: 'cuenta', banco: 'Santander', tipo: 'Cuenta corriente', moneda: 'CLP', movs: [] };
+    if (!per) return r;
+    r.desde = `${per[3]}-${per[2]}-${per[1]}`; r.hasta = `${per[6]}-${per[5]}-${per[4]}`;
+    const iC = T.findIndex(t => /^CUENTA CORRIENTE/i.test(t));
+    if (iC >= 0) r.titular = nombrePrimero((T[iC + 1] || '').trim());
+    const num = T.map(t => /^(\d-\d{3}-\d{2}-\d{5}-\d)\b/.exec(t)).find(Boolean); r.cuenta = num ? num[1].replace(/\D/g, '') : '';
+    let col = null, on = false;
+    const n = s => +s.replace(/\./g, '').replace(',', '.');
+    for (const l of L) {
+      const t = l.text;
+      if (/^CARGOS\s+ABONOS/i.test(t)) { const c = l.items.find(i => /^CARGOS$/i.test(i.s)), a = l.items.find(i => /^ABONOS$/i.test(i.s)); if (c && a) col = { c: c.x + c.w / 2, a: a.x + a.w / 2 }; on = true; continue; }
+      if (/^Resumen de Comisiones|^INFORMACION DE CUENTA/i.test(t)) { on = false; continue; }
+      const fs = /^SALDO INICIAL/i.test(t) && L[L.indexOf(l) + 1];
+      if (fs) { const v = fs.text.split(/\s+/); if (v.length >= 7) { r.saldoInicial = n(v[0]); r.saldoFinal = n(v[v.length - 1]); } }
+      if (!on || !col) continue;
+      const d = /^(\d{2})\/(\d{2})\b/.exec(t); if (!d) continue;
+      let y = +per[6]; if (`${y}-${d[2]}-${d[1]}` > r.hasta) y--;
+      const date = `${y}-${d[2]}-${d[1]}`, desc = [], m = { date, cargo: 0, abono: 0, saldo: null };
+      const half = (col.a - col.c) / 2;
+      l.items.forEach((it, k) => {
+        const mid = it.x + it.w / 2;
+        if (/^-?[\d.]+(,\d+)?$/.test(it.s) && /\./.test(it.s) || (/^\d{1,3}$/.test(it.s) && mid > col.c - half)) {
+          if (mid > col.a + half) m.saldo = n(it.s); else if (mid > col.c + half) m.abono = n(it.s); else if (mid > col.c - half) m.cargo = n(it.s); else desc.push(it.s);
+        } else if (k == 0) { const s = it.s.replace(/^\d{2}\/\d{2}\s*/, '').split(/\s+/); s.shift(); if (s.length) desc.push(s.join(' ')); }
+        else if (it.x < col.c - half - 20 && !(it.x > 300 && /^\d+$/.test(it.s))) desc.push(it.s);
+      });
+      m.desc = desc.join(' ').replace(/\s+/g, ' ').trim().replace(/(?<!N°\s?)\s\d{6,8}$/, '');
+      if (m.desc && (m.cargo || m.abono)) r.movs.push(m);
+    }
+    // Más reciente primero, como las otras cartolas ("ord" 0 = el último del día).
+    r.movs.reverse().forEach((m, i) => m.ord = i);
+    r.ok = r.movs.length > 0;
+    return r;
+  }
+
+  /** Cartola de cuenta corriente Scotiabank (PDF mensual por correo): fechas "02 / NOV", columnas CARGO, ABONO y SALDO DIARIO. */
+  function parseCartolaScotia(L) {
+    const T = L.map(l => l.text), MES = { ENE: 1, FEB: 2, MAR: 3, ABR: 4, MAY: 5, JUN: 6, JUL: 7, AGO: 8, SEP: 9, OCT: 10, NOV: 11, DIC: 12 };
+    const r = { ok: false, kind: 'cuenta', banco: 'Scotiabank', tipo: 'Cuenta corriente', moneda: 'CLP', movs: [] };
+    const fd = (d, m, y) => `${y}-${String(MES[m.toUpperCase()] || 0).padStart(2, '0')}-${d.padStart(2, '0')}`;
+    const per = T.map(t => /(\d{2})\/([A-Z]{3})\/(\d{4})\s+(\d{2})\/([A-Z]{3})\/(\d{4})/i.exec(t)).find(Boolean);
+    if (!per) return r;
+    r.desde = fd(per[1], per[2], per[3]); r.hasta = fd(per[4], per[5], per[6]);
+    const num = T.map(t => /^(\d-\d{4}-\d{5}-\d{2})\b/.exec(t)).find(Boolean); r.cuenta = num ? num[1].replace(/\D/g, '') : '';
+    const tit = T.map(t => /SR\(A\):\s*(.+)$/i.exec(t)).find(Boolean); r.titular = tit ? nombrePrimero(tit[1].trim()) : '';
+    const n = s => +s.replace(/\./g, '').replace(',', '.');
+    const iR = T.findIndex(t => /^SALDO ANTERIOR/i.test(t));
+    if (iR >= 0) { const v = (T[iR + 1] || '').split(/\s+/); if (v.length >= 4) { r.saldoInicial = n(v[0]); r.saldoFinal = n(v[v.length - 1]); } }
+    let col = null, on = false;
+    for (const l of L) {
+      const t = l.text;
+      if (/^FECHA\b.*\bCARGO\b.*\bABONO\b/i.test(t)) { const c = l.items.find(i => /^CARGO$/i.test(i.s)), a = l.items.find(i => /^ABONO$/i.test(i.s)); if (c && a) col = { c: c.x + c.w / 2, a: a.x + a.w / 2 }; on = true; continue; }
+      if (/^Resumen de Comisiones|^INFORMESE/i.test(t)) { on = false; continue; }
+      if (!on || !col) continue;
+      const d = /^(\d{2})\s*\/\s*([A-Z]{3})\s+(.*)$/i.exec(l.items[0].s); if (!d) continue;
+      let y = +per[6], date = fd(d[1], d[2], y); if (date > r.hasta) date = fd(d[1], d[2], y - 1);
+      const m = { date, desc: d[3].trim(), cargo: 0, abono: 0, saldo: null }, half = (col.a - col.c) / 2;
+      l.items.slice(1).forEach(it => {
+        if (!/^[\d.]+(,\d+)?$/.test(it.s) || /^0+$/.test(it.s) && it.x < col.c - half) return;
+        const mid = it.x + it.w / 2;
+        if (mid > col.a + half) m.saldo = n(it.s); else if (mid > col.c + half) m.abono = n(it.s); else if (mid > col.c - half) m.cargo = n(it.s);
+      });
+      if (m.cargo || m.abono) r.movs.push(m);
+    }
+    r.movs.reverse().forEach((m, i) => m.ord = i);
+    r.ok = r.movs.length > 0;
+    return r;
+  }
+
   function parse(L) {
     const T = L.map(l => l.text);
+    if (T.some(t => /^ESTADO DE CUENTA CORRIENTE/i.test(t)) && T.some(t => /SCOTIABANK/i.test(t) || /^SR\(A\):/i.test(t))) return parseCartolaScotia(L);
+    if (T.some(t => /CARTOLA DESDE HASTA/i.test(t)) && T.some(t => /^CUENTA CORRIENTE/i.test(t))) return parseCartolaSantander(L);
     if (T.some(t => /TARJETA CENCOSUD SCOTIABANK/i.test(t))) return parseCencosud(T);
     if (T.some(t => /^CLIENTE CMR\b/.test(t))) return parseCMR(T);
     if (T.some(t => /^ESTADO DE CUENTA NACIONAL DE TARJETA DE CR[EÉ]DITO/i.test(t))) return parseScotia(T);

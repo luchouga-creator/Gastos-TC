@@ -248,7 +248,7 @@ function gastoFijo_(m, fijos) {
 
 /* ======================= Gmail ======================= */
 
-const RX_COMPRA = /Transacci[oó]n por\s*(US\$|USD|\$)\s*([\d.,]+?)\.?\s+se realiz[oó] una compra.*?Tarjeta de Cr[eé]dito[^*]*\*{4}(\d{4}) en (.+?)\s*,\s*el (\d{2})-(\d{2})-(\d{4}) a las (\d{2}:\d{2})/i;
+const RX_COMPRA = /Transacci[oó]n por\s*(US\$|USD|\$)\s*([\d.,]+?)\.?\s+se realiz[oó] (?:una compra|un pago).*?Tarjeta de Cr[eé]dito[^*]*\*{4}(\d{4}) en (.+?)\s*,\s*el (\d{2})-(\d{2})-(\d{4}) a las (\d{2}:\d{2})/i;
 
 function listarMensajes_(q, max) {
   const ids = [];
@@ -305,15 +305,16 @@ function sincronizar() {
     BANCOS.forEach(b => {
       listarMensajes_('from:' + b.de + ' has:attachment filename:pdf newer_than:400d', 200).forEach(id => {
         if (vistos.has(id)) return;
-        vistos.add(id);
         const msg = Gmail.Users.Messages.get('me', id, { format: 'full' });
         const asunto = ((msg.payload.headers || []).find(h => h.name === 'Subject') || {}).value || '';
+        // El mismo remitente manda estados de tarjeta y cartolas: solo se marca visto el que corresponde a esta fuente.
         if (b.asunto && !b.asunto.test(asunto)) return;
+        vistos.add(id);
         const recibido = Utilities.formatDate(new Date(Number(msg.internalDate)), 'America/Santiago', 'yyyy-MM-dd');
         partesPdf_(msg.payload).forEach((p, i) => {
           nuevosEst.push({
             id: 'e' + id + (i ? '_' + i : ''), msgId: id, filename: p.filename, subject: asunto, banco: b.id,
-            fecha: fechaArchivo_(p.filename) || recibido, moneda: /internacional/i.test(asunto) ? 'USD' : 'CLP',
+            fecha: fechaArchivo_(p.filename) || recibido, moneda: /internacional/i.test(asunto) ? 'USD' : 'CLP', tipo: b.tipo || '',
             estado: 'pendiente', updated: Date.now()
           });
         });
@@ -331,7 +332,10 @@ const BANCOS = [
   { id: 'santander', de: 'mensajeria@santander.cl', asunto: /tarjeta|estado de cuenta/i },
   { id: 'cencosud', de: 'notificaciones@cencosudscotiabank.cl' },
   { id: 'scotiabank', de: 'scotiabank@eeccdigital.cl' },
-  { id: 'cmr', de: 'EstadodeCuenta@cmr.cl' }
+  { id: 'cmr', de: 'EstadodeCuenta@cmr.cl' },
+  // Cartolas mensuales de cuenta corriente (no son de tarjeta: no definen ciclos).
+  { id: 'santander', tipo: 'cuenta', de: 'mensajeria@santander.cl', asunto: /^Cuenta Corriente/i },
+  { id: 'scotiabank', tipo: 'cuenta', de: 'cartolas.info@scotiabank.cl', asunto: /cartola/i }
 ];
 
 /** Fecha del estado de cuenta según el nombre del archivo: ..._20261124.pdf (Santander) o ..._21102026.pdf (Scotiabank). */
@@ -374,7 +378,7 @@ const diasMes_ = (y, m) => new Date(y, m, 0).getDate();
 
 function ciclos_(estados) {
   const conocidos = new Map();
-  estados.filter(e => (!e.banco || e.banco === 'santander') && e.moneda !== 'USD').sort((a, b) => String(a.hasta || '').localeCompare(String(b.hasta || '')))
+  estados.filter(e => (!e.banco || e.banco === 'santander') && e.moneda !== 'USD' && e.tipo !== 'cuenta').sort((a, b) => String(a.hasta || '').localeCompare(String(b.hasta || '')))
     .forEach(e => [e.desde, e.hasta, e.proxHasta].forEach(d => { if (d) conocidos.set(mesIdx_(d), d); }));
   const ult = [...conocidos.values()].sort().pop();
   const dia = ult ? Number(ult.slice(8, 10)) : (Number(config_('closeDay')) || 24);

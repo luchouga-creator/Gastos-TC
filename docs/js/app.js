@@ -114,7 +114,7 @@ let CY = { known: new Map(), day: 24 };
 function buildCycles() {
   const known = new Map();
   // Solo Santander en pesos fija el ciclo: las demás tarjetas se suman por fecha dentro de este ciclo.
-  const ests = [...S.estados.values()].filter(e => (e.banco || 'santander') == 'santander' && e.moneda != 'USD').sort((a, b) => String(a.hasta || '').localeCompare(String(b.hasta || '')));
+  const ests = [...S.estados.values()].filter(e => (e.banco || 'santander') == 'santander' && e.moneda != 'USD' && e.tipo != 'cuenta').sort((a, b) => String(a.hasta || '').localeCompare(String(b.hasta || '')));
   for (const e of ests) for (const d of [e.desde, e.hasta, e.proxHasta]) if (d) known.set(mi(d), d);
   const last = [...known.values()].sort().pop();
   CY = { known, day: last ? +last.slice(8, 10) : (+S.cfg.closeDay || 24) };
@@ -264,7 +264,7 @@ function renderResumen(ci, C) {
   S.burn = { C, prev }; drawBurn();
 }
 
-function lastStmt() { return [...S.estados.values()].filter(e => e.estado == 'procesado' && e.hasta && e.moneda != 'USD').sort((a, b) => b.hasta.localeCompare(a.hasta))[0]; }
+function lastStmt() { return [...S.estados.values()].filter(e => e.estado == 'procesado' && e.hasta && e.moneda != 'USD' && e.tipo != 'cuenta').sort((a, b) => b.hasta.localeCompare(a.hasta))[0]; }
 function renderLastStmt() {
   const e = lastStmt(), el = $('#laststmt');
   if (!e) { el.innerHTML = '<p class="muted">Aún no se ha leído ningún estado de cuenta.</p>'; return; }
@@ -373,8 +373,10 @@ function renderEstados() {
   const P = { procesado: ['ok', 'Leído'], pendiente: ['pend', 'Pendiente'], error: ['bad', 'No se pudo leer'], omitido: ['pend', 'Sin leer'], clave: ['bad', 'Clave incorrecta'] };
   $('#stmts').innerHTML = E.length ? E.map(e => {
     const st = P[e.estado] || ['pend', e.estado || '—'], r = e.resumen || {};
-    return `<div class="stmt"><div class="top"><div><h3>${e.hasta ? 'Facturación del ' + fds(e.hasta) : 'Estado de cuenta ' + fds(e.fecha)}${' · ' + esc(BANCO[e.banco || 'santander'] || e.banco)}${e.moneda == 'USD' ? ' · dólares' : ''}</h3><div class="sub">${e.desde ? 'Período ' + fds(e.desde) + ' – ' + fds(e.hasta) + ' · ' : ''}${esc(e.subject || 'Subido a mano')}</div></div><span class="pill ${st[0]}">${esc(st[1])}</span></div>` +
-      (e.estado == 'procesado' && e.moneda == 'USD' ? `<div class="grid"><div class="kpi"><span>Total facturado</span><b>${fmtU(e.total || 0)}</b></div><div class="kpi"><span>Pagar hasta</span><b>${fds(e.pagarHasta)}</b></div><div class="kpi"><span>Cupo disponible</span><b>${e.cupo ? fmtU(e.cupo - (e.cupoUsado || 0)) : '—'}</b></div><div class="kpi"><span>En pesos (aprox.)</span><b>${fmt((e.total || 0) * usdRate())}</b></div></div><p class="sub">${r.movs || 0} movimientos: ${r.conciliadas || 0} ya estaban en la app, ${r.nuevas || 0} agregados.</p>` :
+    const cta = e.tipo == 'cuenta';
+    return `<div class="stmt"><div class="top"><div><h3>${cta ? 'Cartola cuenta corriente' + (e.hasta ? ' al ' + fds(e.hasta) : '') + ' · ' + (e.banco == 'scotiabank' ? 'Scotiabank' : 'Santander') : (e.hasta ? 'Facturación del ' + fds(e.hasta) : 'Estado de cuenta ' + fds(e.fecha)) + ' · ' + esc(BANCO[e.banco || 'santander'] || e.banco)}${e.moneda == 'USD' ? ' · dólares' : ''}</h3><div class="sub">${e.desde ? 'Período ' + fds(e.desde) + ' – ' + fds(e.hasta) + ' · ' : ''}${esc(e.subject || 'Subido a mano')}</div></div><span class="pill ${st[0]}">${esc(st[1])}</span></div>` +
+      (e.estado == 'procesado' && cta ? `<div class="grid"><div class="kpi"><span>Saldo final</span><b>${e.total !== '' && e.total != null ? fmt(+e.total) : '—'}</b></div><div class="kpi"><span>Ingresos</span><b>${fmt(r.ing || 0)}</b></div><div class="kpi"><span>Gastos</span><b>${fmt(r.gas || 0)}</b></div><div class="kpi"><span>No se cuentan</span><b>${fmt(r.exc || 0)}</b></div></div><p class="sub">${r.movs || 0} movimientos: ${r.conciliadas || 0} ya estaban en la app, ${r.nuevas || 0} agregados. Los pagos de tarjetas y traspasos entre tus cuentas no se cuentan.</p>` :
+       e.estado == 'procesado' && e.moneda == 'USD' ? `<div class="grid"><div class="kpi"><span>Total facturado</span><b>${fmtU(e.total || 0)}</b></div><div class="kpi"><span>Pagar hasta</span><b>${fds(e.pagarHasta)}</b></div><div class="kpi"><span>Cupo disponible</span><b>${e.cupo ? fmtU(e.cupo - (e.cupoUsado || 0)) : '—'}</b></div><div class="kpi"><span>En pesos (aprox.)</span><b>${fmt((e.total || 0) * usdRate())}</b></div></div><p class="sub">${r.movs || 0} movimientos: ${r.conciliadas || 0} ya estaban en la app, ${r.nuevas || 0} agregados.</p>` :
        e.estado == 'procesado' ? `<div class="grid"><div class="kpi"><span>Total facturado</span><b>${fmt(e.total || 0)}</b></div><div class="kpi"><span>Pagar hasta</span><b>${fds(e.pagarHasta)}</b></div><div class="kpi"><span>Mínimo</span><b>${fmt(e.minimo || 0)}</b></div><div class="kpi"><span>Próximo cierre</span><b>${fds(e.proxHasta)}</b></div></div><p class="sub">${r.movs || 0} movimientos: ${r.conciliadas || 0} ya estaban en la app, ${r.nuevas || 0} agregados, ${r.cuotas || 0} en cuotas actualizados.</p>` : '') +
       ((e.estado == 'error' || e.estado == 'clave') && e.nota ? `<p class="sub" style="color:var(--bad)">${esc(e.nota)}</p>` : '') +
       (e.msgId ? `<div class="acts" style="justify-content:flex-start"><button class="btn sm" data-read="${esc(e.id)}">${e.estado == 'procesado' ? 'Volver a leer' : e.estado == 'pendiente' ? 'Leer ahora' : 'Reintentar'}</button>${e.estado == 'error' ? `<button class="btn sm" data-diag="${esc(e.id)}">Copiar texto del PDF</button>` : ''}</div>` : '') + `</div>`;
@@ -426,7 +428,7 @@ async function readStatement(e) {
     const j = await call('pdf', { id: e.id });
     r = await Statement.read(b64bytes(j.data), LS.get('pdfpass', ''));
     if (!r.ok) throw Object.assign(new Error('El PDF no tiene el formato esperado (' + (!r.hasta ? 'no encontré la fecha de cierre' : 'no encontré movimientos') + ', ' + (r._lines || []).length + ' líneas de texto)'), { code: 'format' });
-    reconcile(e.id, r);
+    if (r.kind == 'cuenta') cartolaEstado(e.id, r); else reconcile(e.id, r);
   } catch (err) {
     // Sin conexión o clave mala: se reintenta después. Cualquier otro error queda anotado y no se reintenta solo.
     if (err.code == 'password') fail('clave', 'La clave de los PDF no abre este archivo');
@@ -443,7 +445,7 @@ function reconcile(id0, r, extra) {
   const own = (r.banco || 'santander') == 'santander';
   const ci = own ? mi(r.hasta) : cycleOf(r.hasta), cycKey = own ? mk(ci) : '';
   // El mismo estado de cuenta puede llegar dos veces (desde Gmail y subido a mano): se unen en uno solo.
-  const group = [S.estados.get(id0) || { id: id0 }].concat([...S.estados.values()].filter(x => x.id != id0 && (x.moneda || 'CLP') == (r.moneda || 'CLP') && (x.banco || 'santander') == (r.banco || 'santander') &&
+  const group = [S.estados.get(id0) || { id: id0 }].concat([...S.estados.values()].filter(x => x.id != id0 && x.tipo != 'cuenta' && (x.moneda || 'CLP') == (r.moneda || 'CLP') && (x.banco || 'santander') == (r.banco || 'santander') &&
     (x.hasta == r.hasta || (!x.hasta && x.fecha == r.hasta)) && (!x.tarjeta || !r.tarjeta || x.tarjeta == r.tarjeta)));
   const keepE = group.find(x => x.estado == 'procesado') || group.find(x => x.msgId) || group[0];
   const id = keepE.id, mine = new Set(group.map(x => x.id));
@@ -619,6 +621,7 @@ $('#pdfup').addEventListener('change', async e => {
     S.reading = 'Leyendo ' + f.name + '…'; renderBanner();
     const r = await Statement.read(new Uint8Array(await f.arrayBuffer()), LS.get('pdfpass', ''));
     if (!r.ok) throw new Error('El PDF no tiene el formato de estado de cuenta esperado');
+    if (r.kind == 'cuenta') { const ex = [...S.estados.values()].find(x => x.tipo == 'cuenta' && x.hasta == r.hasta && x.tarjeta == 'cta' + (r.cuenta || '').slice(-4)); const est = cartolaEstado(ex ? ex.id : 'k' + (r.cuenta || '').slice(-4) + r.hasta.replace(/-/g, ''), r, ex ? {} : { subject: 'Subido a mano: ' + f.name }); toast(`Cartola leída: ${est.resumen.nuevas} movimientos agregados, ${est.resumen.conciliadas} ya estaban`); return; }
     const ex = [...S.estados.values()].find(x => x.hasta == r.hasta && (x.moneda || 'CLP') == r.moneda && (x.banco || 'santander') == (r.banco || 'santander') && (x.tarjeta || r.tarjeta) == r.tarjeta);
     const est = reconcile(ex ? ex.id : 'u' + (r.tarjeta || '') + r.hasta.replace(/-/g, ''), r, ex ? {} : { subject: 'Subido a mano: ' + f.name });
     toast(`Listo: ${est.resumen.nuevas} movimientos agregados, ${est.resumen.cuotas} cuotas actualizadas`);
@@ -651,7 +654,7 @@ const CTA_TARJETA = /TRASPASO.*\bT\.? ?CR[EÉ]DITO|PAGO.*(TARJETA|TARJ\b|CMR|CAT
 const CTA_PROPIA = /^TRASPASO\b.*\b(CUENTAM[AÁ]TICA|CUENTA|CTA|AHORRO|L[IÍ]NEA)/i;
 const CTA_CAT = [[/HIPOTEC/i, 'dividendo'], [/SERVIPAG|AGUAS/i, 'basicos'], [/UNIVERSIDAD/i, 'universidad'], [/COLEGIO/i, 'colegio'], [/ISAPRE|CLINICA/i, 'isapre']];
 function ctaName(d, inc) {
-  d = d.replace(/^\d{6,10}[\dK]?\s+/i, '').replace(/\s+/g, ' ').trim();
+  d = d.replace(/^[\d.]{6,12}-?[\dK]?\s+/i, '').replace(/\s+/g, ' ').trim();
   const t = /^TEF\s+[\dK.]+-?[\dK]?\s+(.*)$/i.exec(d);
   if (t) return (inc ? 'Transferencia de ' : 'Transferencia a ') + t[1];
   const m = /^TRANSF\.?(?:\s+(A|DE)\b)?\s*(.*)$/i.exec(d);
@@ -674,13 +677,20 @@ function planCuenta(P) {
   const manual = [...S.all.values()].filter(t => t.src == 'manual' && !t.card && t.date);
   // Movimientos de tus otras cuentas: un traspaso sale de una y entra a la otra por el mismo monto (±3 días).
   const others = [...S.all.values()].filter(t => t.src == 'cuenta' && t.card != card && !t.hidden), upd = [];
+  const cur = [...S.all.values()].filter(t => t.src == 'cuenta' && t.card == card);
   const titular = /^\S+(\s+\S+){2,}$/.test(P.titular || '') ? P.titular : S.cfg.titular || '';
   let existentes = 0;
+  // Totales de toda la cartola (también lo que ya estaba), para el resumen del estado.
+  const A = { ing: 0, gas: 0, exc: 0 }, cnt = t => { A[t.ignore ? 'exc' : t.tipo == 'ingreso' ? 'ing' : 'gas'] += +t.amount || 0; };
   for (const m of P.movs) {
     const k = [card, m.date, m.desc, m.cargo, m.abono, m.saldo].join('|'); seen[k] = (seen[k] || 0) + 1;
     const id = 'c' + hash(k + '|' + seen[k]);
-    if (S.all.has(id)) { existentes++; continue; }
+    if (S.all.has(id)) { used.add(id); cnt(S.all.get(id)); existentes++; continue; }
     const inc = !m.cargo, amount = m.cargo || m.abono, merchant = ctaName(m.desc, inc);
+    // El mismo movimiento pudo venir en otro formato (Excel, .dat o la cartola en PDF): misma cuenta, monto y sentido, ±1 día.
+    const same = t => !used.has(t.id) && (t.tipo == 'ingreso') == inc && +t.amount === amount;
+    const ex = cur.find(t => same(t) && t.date == m.date) || cur.find(t => same(t) && Math.abs(dd(pd(t.date), pd(m.date))) <= 1);
+    if (ex) { used.add(ex.id); cnt(ex); existentes++; continue; }
     let ignore = false, note = '';
     if (CTA_PROPIA.test(m.desc) || ownName(merchant, titular)) { ignore = true; note = 'Traspaso entre tus cuentas'; }
     else if (!inc && CTA_TARJETA.test(m.desc)) { ignore = true; note = /DIVISAS/i.test(m.desc) ? 'Compra de dólares (pago de la tarjeta en dólares)' : 'Pago de tarjeta: sus compras ya están contadas'; }
@@ -694,11 +704,11 @@ function planCuenta(P) {
     if (!inc && !ignore) {
       // Si ya se había anotado a mano (mismo monto, ±3 días), no se repite.
       const t = manual.find(t => !used.has(t.id) && +t.amount === amount && Math.abs(dd(pd(t.date), pd(m.date))) <= 3);
-      if (t) { used.add(t.id); existentes++; continue; }
+      if (t) { used.add(t.id); A.gas += amount; existentes++; continue; }
     }
     rows.push({ id, src: 'cuenta', card, date: m.date, merchant, amount, tipo: inc ? 'ingreso' : 'gasto', cat: inc ? '' : catCta(merchant, m.desc), cuotas: 1,
       ignore, note, fixedId: inc || ignore ? '' : matchFixed(m.desc) || '', saldo: m.saldo ?? '', ord: m.ord, by: LS.get('me', ''), created: Date.now() });
-    const g = ignore ? 'exc' : inc ? 'ing' : 'gas'; T[g] += amount; T['n' + g[0].toUpperCase() + g.slice(1)]++;
+    const g = ignore ? 'exc' : inc ? 'ing' : 'gas'; T[g] += amount; A[g] += amount; T['n' + g[0].toUpperCase() + g.slice(1)]++;
   }
   const last = P.movs.filter(m => m.saldo != null).sort((a, b) => b.date.localeCompare(a.date) || a.ord - b.ord)[0];
   let prev = {}; try { prev = JSON.parse(S.cfg['saldo_' + card] || '{}'); } catch (e) {}
@@ -706,7 +716,16 @@ function planCuenta(P) {
   const cfg = [];
   if (last && (!prev.fecha || prev.fecha < last.date || (prev.fecha == last.date && (prev.saldo != last.saldo || prev.banco != banco)))) cfg.push({ id: 'saldo_' + card, value: JSON.stringify({ saldo: last.saldo, fecha: last.date, banco }) });
   if (titular && titular != S.cfg.titular) cfg.push({ id: 'titular', value: titular });
-  return Object.assign({ rows: rows.concat(upd), nuevos: rows, existentes, card, cfg: cfg.length ? cfg : null, banco, cambian: upd.length }, T);
+  return Object.assign({ rows: rows.concat(upd), nuevos: rows, existentes, card, cfg: cfg.length ? cfg : null, banco, cambian: upd.length, all: A }, T);
+}
+/** Cartola de cuenta en PDF (subida o llegada por correo): agrega sus movimientos como la cartola en Excel y la deja como "leída". */
+function cartolaEstado(id, r, extra) {
+  const I = planCuenta(r);
+  const est = Object.assign({ id, tipo: 'cuenta', estado: 'procesado', nota: '', banco: /scotia/i.test(r.banco || '') ? 'scotiabank' : 'santander', moneda: 'CLP',
+    desde: r.desde, hasta: r.hasta, fecha: r.hasta, tarjeta: I.card, total: r.saldoFinal ?? '', saldoInicial: r.saldoInicial ?? '',
+    resumen: { movs: r.movs.length, nuevas: I.nuevos.length, conciliadas: I.existentes, ing: I.all.ing, gas: I.all.gas, exc: I.all.exc }, updated: Date.now() }, extra || {});
+  save([{ table: 'Movimientos', rows: I.rows }, { table: 'Estados', rows: [est] }].concat(I.cfg ? [{ table: 'Config', rows: I.cfg }] : []));
+  return est;
 }
 async function previewFile() {
   const f = $('#imp-file').files[0]; if (!f) return;
