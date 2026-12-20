@@ -521,7 +521,11 @@ function reconcile(id0, r, extra) {
   const pool = [...S.all.values()], used = new Set(), rows = [];
   let nuevas = 0, conc = 0, cuo = 0;
   const near = (a, b) => Math.abs(dd(pd(a), pd(b))) <= 2;
-  const sameCard = (t, c) => (t.card || '') === c || (!t.card && (t.src == 'manual' || t.src == 'pegado'));
+  // Titular y adicionales comparten el estado de cuenta: una compra pegada o anotada con la tarjeta del titular
+  // puede salir en el estado como adicional (o al revés). Se prefiere la misma tarjeta; si no, cualquiera de esta cuenta.
+  const acct = new Set(r.movs.concat(r.cargos).map(m => m.card).concat(r.tarjeta).filter(Boolean).map(String));
+  const sameCard = (t, c) => (t.card || '') === c || (!t.card && (t.src == 'manual' || t.src == 'pegado')) || (acct.has(String(t.card)) && acct.has(String(c)));
+  const pick = (ok, mv) => { const f = L => L.find(t => ok(t) && t.date == mv.date) || L.find(t => ok(t) && near(t.date, mv.date)); return f(pool.filter(t => (t.card || '') === mv.card)) || f(pool); };
   const all = r.movs.concat(r.cargos.map(c => Object.assign({}, c, { cargo: true })));
   const rate = usdRate();
   all.forEach((mv, n) => {
@@ -535,23 +539,23 @@ function reconcile(id0, r, extra) {
       const monto = mv.usd && Math.abs(mv.origen / mv.usd) > 300 ? Math.round(mv.origen) : Math.round(mv.usd * rate);
       const ok = t => !used.has(t.id) && ncuo(t) == 1 && sameCard(t, mv.card) && (!t.stmt || mine.has(t.stmt)) &&
         ((+t.usd && Math.abs(+t.usd - mv.usd) < 0.01) || +t.amount === monto);
-      const t = mine0 || pool.find(t => ok(t) && t.date == mv.date) || pool.find(t => ok(t) && near(t.date, mv.date));
-      if (t) { used.add(t.id); if (t.cyc != cycKey || t.stmt != id || +t.usd != mv.usd) rows.push({ id: t.id, cyc: cycKey, stmt: id, usd: mv.usd }); if (t.id != sid) conc++; }
+      const t = mine0 || pick(ok, mv);
+      if (t) { used.add(t.id); if (t.cyc != cycKey || t.stmt != id || +t.usd != mv.usd || (mv.card && t.card != mv.card)) rows.push({ id: t.id, cyc: cycKey, stmt: id, usd: mv.usd, card: mv.card || t.card }); if (t.id != sid) conc++; }
       else { rows.push({ id: sid, date: mv.date, merchant: mv.desc, amount: monto, usd: mv.usd, card: mv.card, src: 'estado', cyc: cycKey, stmt: id, cat: guessCat(mv.desc, monto), fixedId: matchFixed(mv.desc) || '', cuotas: 1, note: mv.cargo ? 'Cargo o abono del estado de cuenta en dólares' : '', created: Date.now() }); nuevas++; }
       return;
     }
     if (mv.cuotas) {
       const upd = { cuotas: mv.cuotas, cuotaVal: mv.valor, amount: mv.total, ini: mk(ci - (mv.cuota - 1)), stmt: id, cyc: '', defer: 0, card: mv.card };
       const ok = t => !used.has(t.id) && (ncuo(t) > 1 || !t.stmt) && sameCard(t, mv.card) && [mv.total, mv.origen].includes(+t.amount);
-      const t = mine0 || pool.find(t => ok(t) && t.date == mv.date) || pool.find(t => ok(t) && near(t.date, mv.date));
+      const t = mine0 || pick(ok, mv);
       if (t) { used.add(t.id); rows.push(Object.assign({ id: t.id }, upd)); if (t.id != sid) conc++; }
       else { rows.push(Object.assign({ id: sid, date: mv.date, merchant: mv.desc, card: mv.card, src: 'estado', cat: guessCat(mv.desc), created: Date.now() }, upd)); nuevas++; }
       cuo++;
     } else {
       const ok = t => !used.has(t.id) && ncuo(t) == 1 && sameCard(t, mv.card) && +t.amount === mv.monto && (!t.stmt || mine.has(t.stmt));
-      const t = mine0 || pool.find(t => ok(t) && t.date == mv.date) || pool.find(t => ok(t) && near(t.date, mv.date));
+      const t = mine0 || pick(ok, mv);
       if (t && t === mine0 && (ncuo(t) > 1 || +t.amount !== mv.monto || t.hidden)) { used.add(t.id); rows.push({ id: t.id, amount: mv.monto, cuotas: 1, cuotaVal: '', ini: '', defer: 0, cyc: cycKey, stmt: id, hidden: '', ignore: '', note: mv.cargo ? 'Cargo o abono del estado de cuenta' : '' }); }
-      else if (t) { used.add(t.id); if (t.cyc != cycKey || t.stmt != id || !t.card) rows.push({ id: t.id, cyc: cycKey, stmt: id, card: t.card || mv.card }); if (t.id != sid) conc++; }
+      else if (t) { used.add(t.id); if (t.cyc != cycKey || t.stmt != id || !t.card || (mv.card && t.card != mv.card)) rows.push({ id: t.id, cyc: cycKey, stmt: id, card: mv.card || t.card }); if (t.id != sid) conc++; }
       else { rows.push({ id: sid, date: mv.date, merchant: mv.desc, amount: mv.monto, card: mv.card, src: 'estado', cyc: cycKey, stmt: id, cat: guessCat(mv.desc, mv.monto), fixedId: matchFixed(mv.desc) || '', cuotas: 1, note: mv.cargo ? 'Cargo o abono del estado de cuenta' : '', created: Date.now() }); nuevas++; }
     }
   });
