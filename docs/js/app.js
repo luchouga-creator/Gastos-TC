@@ -99,8 +99,25 @@ async function load(quiet) {
     applyData(j.data); cacheNow();
     S.err = null;
     render();
+    dedupCuotas();
     autoRead();
   } catch (e) { onErr(e, quiet); }
+}
+/** Si dos estados de cuenta se leyeron a la vez (por ejemplo en el PC y el celular), una compra en cuotas puede quedar
+    dos veces. La copia que el último estado de cuenta ya no actualizó se oculta (se puede recuperar en la planilla). */
+function dedupCuotas() {
+  if (S.reading) return;
+  const hasta = id => { const e = S.estados.get(id); return e ? String(e.hasta || e.fecha || '') : ''; };
+  const G = {};
+  for (const t of live()) if (ncuo(t) > 1 && t.src == 'estado') (G[[t.card, t.date, t.amount, ncuo(t)].join('|')] ||= []).push(t);
+  const hide = [];
+  for (const L of Object.values(G)) {
+    if (L.length < 2) continue;
+    const top = L.map(t => hasta(t.stmt)).sort().pop();
+    const keep = L.filter(t => hasta(t.stmt) == top), old = L.filter(t => hasta(t.stmt) != top);
+    if (keep.length) old.forEach(t => hide.push({ id: t.id, hidden: true, ignore: true, note: 'Duplicado oculto' }));
+  }
+  if (hide.length) save({ table: 'Movimientos', rows: hide });
 }
 function onErr(e, quiet) {
   S.err = e;
@@ -535,7 +552,7 @@ async function autoRead() {
       if (err.code == 'net' || err.code == 'key') { onErr(err); break; }
     }
   }
-  S.reading = ''; render();
+  S.reading = ''; dedupCuotas(); render();
   if (ok || bad) toast(`${ok} estado${ok == 1 ? '' : 's'} de cuenta leído${ok == 1 ? '' : 's'}` + (bad ? ` · ${bad} con problemas (ver Estados de cuenta)` : ''));
 }
 
@@ -628,7 +645,8 @@ $('#cfgform').addEventListener('submit', e => {
   S.cfgDirty = false; toast('Ajustes guardados');
 });
 const compRow = p => `<div class="crow" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;align-items:end"><label>Nombre<input class="f" data-k="n" value="${esc(p.n || '')}" placeholder="Crédito de consumo"></label><label>Texto del gasto<input class="f" data-k="g" value="${esc(p.g || '')}" placeholder="N° del crédito"></label><label>Quién transfiere<input class="f" data-k="i" value="${esc(p.i || '')}" placeholder="Nombre Apellido"></label><button class="btn sm" type="button" data-delcomp>Quitar</button></div>`;
-function renderComp() { if (!S.compDirty) $('#complist').innerHTML = comps().map(compRow).join('') || '<p class="muted">Ninguno aún.</p>'; }
+function renderComp() { if (!S.compDirty && $('#complist')) $('#complist').innerHTML = comps().map(compRow).join('') || '<p class="muted">Ninguno aún.</p>'; }
+if ($('#compform')) {
 $('#addcomp').onclick = () => { if (!$('#complist .crow')) $('#complist').innerHTML = ''; $('#complist').insertAdjacentHTML('beforeend', compRow({})); S.compDirty = true; };
 $('#complist').addEventListener('click', e => { const b = e.target.closest('[data-delcomp]'); if (b) { b.closest('.crow').remove(); S.compDirty = true; } });
 $('#compform').addEventListener('input', () => S.compDirty = true);
@@ -638,6 +656,7 @@ $('#compform').addEventListener('submit', e => {
   save({ table: 'Config', rows: [{ id: 'compensa', value: JSON.stringify(L) }] });
   S.compDirty = false; toast('Pagos compensados guardados');
 });
+}
 $('#devform').addEventListener('input', () => S.devDirty = true);
 $('#devform').addEventListener('submit', e => {
   e.preventDefault();
