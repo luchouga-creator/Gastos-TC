@@ -638,9 +638,13 @@ function planImport(movs, card) {
   const pool = [...S.all.values()].filter(t => t.date && t.src != 'cuenta'), used = new Set(), rows = [], seen = {};
   let existentes = 0;
   const near = (a, b) => Math.abs(dd(pd(a), pd(b))) <= 2;
+  // Titular y adicionales de Santander salen juntos en la web del banco: cualquier tarjeta Santander cuenta como la misma.
+  const stdr = new Set([...S.all.values()].filter(t => t.src == 'ifttt' && t.card).map(t => t.card)
+    .concat([...S.estados.values()].filter(e => (e.banco || 'santander') == 'santander' && e.tipo != 'cuenta' && e.tarjeta).map(e => String(e.tarjeta))));
+  const sameAcct = c => c === card || (stdr.has(card) && stdr.has(c));
   for (const mv of movs) {
     const amount = mv.monto;
-    const ok = t => !used.has(t.id) && +t.amount === amount && (!card || !t.card || t.card === card);
+    const ok = t => !used.has(t.id) && +t.amount === amount && (!card || !t.card || sameAcct(t.card));
     const t = pool.find(t => ok(t) && t.date == mv.date) || pool.find(t => ok(t) && near(t.date, mv.date));
     if (t) { used.add(t.id); existentes++; if (card && !t.card) rows.push({ id: t.id, card }); continue; }
     const k = [card, mv.date, mv.desc, mv.monto].join('|'); seen[k] = (seen[k] || 0) + 1;

@@ -274,7 +274,9 @@ function sincronizar() {
     const mids = new Set(movs.map(m => m.mid).filter(Boolean));
     const claves = new Set(movs.map(m => [m.date, m.time || '', m.amount, m.card || ''].join('|')));
     const nuevos = [];
-    listarMensajes_('from:action@ifttt.com subject:"Santander CL" newer_than:45d', 600).forEach(id => {
+    // Solo los avisos desde la última sincronización (con 3 días de margen): revisar 45 días en cada vuelta agota el cupo de Gmail.
+    const desde = Math.floor(((Number(config_('lastSync')) || 0) - 3 * 864e5) / 1000);
+    listarMensajes_('from:action@ifttt.com subject:"Santander CL" ' + (desde > 0 ? 'after:' + desde : 'newer_than:45d'), 600).forEach(id => {
       if (mids.has(id)) return;
       const msg = Gmail.Users.Messages.get('me', id, { format: 'minimal' });
       const m = RX_COMPRA.exec(msg.snippet || '');
@@ -302,10 +304,13 @@ function sincronizar() {
     const estados = leer_('Estados');
     const vistos = new Set(estados.map(e => e.msgId));
     const nuevosEst = [];
+    let abiertos = 0; // tope por vuelta: lo que quede se trae en la siguiente sincronización
     BANCOS.forEach(b => {
       // "reenvio": el mismo correo reenviado a mano desde otra cuenta (llega con otro remitente, se reconoce por el asunto).
-      listarMensajes_('{from:' + b.de + (b.reenvio ? ' subject:"' + b.reenvio + '"' : '') + '} has:attachment filename:pdf newer_than:400d', 200).forEach(id => {
-        if (vistos.has(id)) return;
+      // "asuntoQ": Gmail filtra por asunto antes de abrir cada correo (así no se abren una y otra vez los que no sirven).
+      listarMensajes_('{from:' + b.de + (b.reenvio ? ' subject:"' + b.reenvio + '"' : '') + '}' + (b.asuntoQ ? ' subject:(' + b.asuntoQ + ')' : '') + ' has:attachment filename:pdf newer_than:400d', 200).forEach(id => {
+        if (vistos.has(id) || abiertos >= 40) return;
+        abiertos++;
         const msg = Gmail.Users.Messages.get('me', id, { format: 'full' });
         const asunto = ((msg.payload.headers || []).find(h => h.name === 'Subject') || {}).value || '';
         // El mismo remitente manda estados de tarjeta y cartolas: solo se marca visto el que corresponde a esta fuente.
@@ -330,12 +335,12 @@ function sincronizar() {
 
 /** Bancos cuyos estados de cuenta llegan por correo con el PDF adjunto. */
 const BANCOS = [
-  { id: 'santander', de: 'mensajeria@santander.cl', asunto: /tarjeta|estado de cuenta/i },
+  { id: 'santander', de: 'mensajeria@santander.cl', asuntoQ: 'tarjeta OR tarjetas OR "estado de cuenta"', asunto: /tarjeta|estado de cuenta/i },
   { id: 'cencosud', de: 'notificaciones@cencosudscotiabank.cl' },
   { id: 'scotiabank', de: 'scotiabank@eeccdigital.cl', reenvio: 'Estado de cuenta tarjeta de crédito Visa Scotiabank', asunto: /Visa Scotiabank|estado de cuenta/i },
   { id: 'cmr', de: 'EstadodeCuenta@cmr.cl' },
   // Cartolas mensuales de cuenta corriente (no son de tarjeta: no definen ciclos).
-  { id: 'santander', tipo: 'cuenta', de: 'mensajeria@santander.cl', asunto: /^Cuenta Corriente|^Cartola Mensual de Cuentas/i },
+  { id: 'santander', tipo: 'cuenta', de: 'mensajeria@santander.cl', asuntoQ: '"cuenta corriente" OR "cartola mensual de cuentas"', asunto: /^Cuenta Corriente|^Cartola Mensual de Cuentas/i },
   { id: 'scotiabank', tipo: 'cuenta', de: 'cartolas.info@scotiabank.cl', reenvio: 'Cartola Scotiabank', asunto: /^(\w{2,3}:\s*)*Cartola Scotiabank/i }
 ];
 

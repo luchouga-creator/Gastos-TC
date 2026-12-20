@@ -1,6 +1,6 @@
 /* Service worker: guarda la app para que abra rápido y sin conexión.
    Los datos no pasan por aquí (van directo al servidor de Google). */
-const VERSION = 'gtc-v4';
+const VERSION = 'gtc-v5';
 const SHELL = ['./', './index.html', './css/app.css', './js/app.js', './js/statement.js', './manifest.webmanifest', './icons/icon-192.png',
   'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js', 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js'];
 
@@ -12,7 +12,8 @@ self.addEventListener('activate', e => {
 });
 self.addEventListener('fetch', e => {
   const u = new URL(e.request.url);
-  if (e.request.method !== 'GET' || u.hostname.endsWith('script.google.com') || u.hostname.endsWith('googleusercontent.com')) return;
+  // Solo http(s): las extensiones del navegador (chrome-extension://) no se pueden guardar en caché.
+  if (!/^https?:$/.test(u.protocol) || e.request.method !== 'GET' || u.hostname.endsWith('script.google.com') || u.hostname.endsWith('googleusercontent.com')) return;
   const own = u.origin === location.origin;
   // Archivos propios: primero la red (para recibir actualizaciones), si falla el caché.
   // Librerías y fuentes: primero el caché.
