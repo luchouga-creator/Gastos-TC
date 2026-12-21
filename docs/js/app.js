@@ -206,21 +206,23 @@ const hasWords = (m, k) => { const N = ' ' + norm(m) + ' ', W = norm(k).split(' 
 const COMP = new Map();
 function compOf(ci) {
   if (COMP.has(ci)) return COMP.get(ci);
-  const red = new Map(), list = [], tx = live();
+  // asCat: reembolsos que van dentro de una categoría como gasto negativo (p. ej. MetLife en Farmacia).
+  const red = new Map(), asCat = new Map(), list = [], tx = live();
   for (const p of comps()) {
     const G = tx.filter(t => t.tipo != 'ingreso' && (p.c ? t.cat == p.c : hasWords(t.merchant, p.g))).map(t => [t, charge(t, ci)]).filter(x => x[1] > 0);
     const I = tx.filter(t => t.tipo == 'ingreso' && base(t) == ci && hasWords(t.merchant, p.i)).map(t => [t, +t.amount || 0]);
     const g = G.reduce((a, x) => a + x[1], 0), i = I.reduce((a, x) => a + x[1], 0);
+    if (p.c) { I.forEach(([t]) => asCat.set(t.id, p.c)); list.push({ p, g, i, cut: i }); continue; }
     let cut = Math.min(g, i);
     list.push({ p, g, i, cut });
     for (const L of [G, I]) { let r = cut; for (const [t, v] of L) { const d = Math.min(v, r); if (d > 0) red.set(t.id, (red.get(t.id) || 0) + d); r -= d; } }
   }
-  const o = { red, list }; COMP.set(ci, o); return o;
+  const o = { red, asCat, list }; COMP.set(ci, o); return o;
 }
 /** Lo que cuenta de un gasto en el ciclo, ya descontada la compensación. */
-const chargeN = (t, ci) => { const v = charge(t, ci); return v ? v - (compOf(ci).red.get(t.id) || 0) : 0; };
+const chargeN = (t, ci) => { if (compOf(ci).asCat.has(t.id)) return t.ignore || base(t) != ci ? 0 : -(+t.amount || 0); const v = charge(t, ci); return v ? v - (compOf(ci).red.get(t.id) || 0) : 0; };
 /** Lo que cuenta de un ingreso en el ciclo (la parte usada para compensar no es ingreso). */
-const incomeN = (t, ci) => t.tipo == 'ingreso' && !t.ignore ? (+t.amount || 0) - (compOf(ci).red.get(t.id) || 0) : 0;
+const incomeN = (t, ci) => t.tipo == 'ingreso' && !t.ignore && !compOf(ci).asCat.has(t.id) ? (+t.amount || 0) - (compOf(ci).red.get(t.id) || 0) : 0;
 
 /* ---------- cálculo de un ciclo ---------- */
 function calc(ci) {
@@ -229,7 +231,8 @@ function calc(ci) {
   let spent = 0, carry = 0;
   for (const t of tx) {
     const v = chargeN(t, ci); if (!v) continue;
-    spent += v; byCat[t.cat] = (byCat[t.cat] || 0) + v;
+    const tc = compOf(ci).asCat.get(t.id) || t.cat;
+    spent += v; byCat[tc] = (byCat[tc] || 0) + v;
     const ck = t.card || 'manual'; byCard[ck] = (byCard[ck] || 0) + v;
     const k = norm(t.merchant) || '—'; byM[k] = byM[k] || { n: t.merchant, v: 0 }; byM[k].v += v;
     const inCycle = ncuo(t) == 1 || c0(t) == ci && base(t) == ci;
@@ -372,6 +375,11 @@ function drawBurn() {
 const roBurn = new ResizeObserver(() => drawBurn()); roBurn.observe($('#burn'));
 
 function txRow(t, ci) {
+  const ac = compOf(ci).asCat.get(t.id);
+  if (ac) { // reembolso que se resta dentro de una categoría
+    const c = cat(ac), b = [esc(c.name), t.card ? esc(cardName(t.card)) : '', '<span class="chip">Reembolso</span>', t.note ? esc(t.note) : ''].filter(Boolean);
+    return `<button class="row" data-tx="${esc(t.id)}"><span class="ic" style="background:${esc(c.color)}">${esc((t.merchant || '?').replace(/[^A-Za-zÁÉÍÓÚÑ]/g, '').slice(0, 2).toUpperCase() || '$')}</span><span><span class="m">${esc(t.merchant)}</span><span class="s">${b.join(' · ')}</span></span><span class="a" style="color:var(--ok)">−${fmt(+t.amount)}</span></button>`;
+  }
   const inc = t.tipo == 'ingreso', c = inc ? { name: 'Ingreso', color: 'var(--ok)' } : cat(t.cat), n = ncuo(t), k = ci - c0(t) + 1;
   const bits = [esc(c.name)];
   if (t.card) bits.push(esc(cardName(t.card))); else if (t.by) bits.push(esc(t.by));
@@ -379,19 +387,19 @@ function txRow(t, ci) {
   if (t.src == 'estado') bits.push('<span class="chip">Estado de cuenta</span>');
   if (t.ignore && t.src == 'cuenta') bits.push('<span class="chip">No se cuenta</span>');
   const rc = compOf(ci).red.get(t.id);
-  if (rc) bits.push(`<span class="chip">Compensado ${fmt(rc)}</span>`);
+  if (rc) bits.push(`<span class="chip">${inc ? 'Compensa gastos' : 'Compensado ' + fmt(rc)}</span>`);
   if (t.note) bits.push(esc(t.note));
   const ini = (t.merchant || '?').replace(/[^A-Za-zÁÉÍÓÚÑ]/g, '').slice(0, 2).toUpperCase() || '$';
-  return `<button class="row${t.ignore ? ' off' : ''}" data-tx="${esc(t.id)}"><span class="ic" style="background:${esc(c.color)}">${esc(ini)}</span><span><span class="m">${esc(t.merchant)}</span><span class="s">${bits.join(' · ')}</span></span><span class="a"${inc ? ' style="color:var(--ok)"' : ''}>${inc ? '+' : ''}${fmt((n > 1 ? cval(t) : +t.amount) - (rc || 0))}${rc ? `<span class="s" style="justify-content:flex-end">${inc ? 'recibido' : 'pagado'} ${fmt(n > 1 ? cval(t) : +t.amount)}</span>` : n > 1 ? `<span class="s" style="justify-content:flex-end">de ${fmt(+t.amount)}</span>` : ''}</span></button>`;
+  return `<button class="row${t.ignore ? ' off' : ''}" data-tx="${esc(t.id)}"><span class="ic" style="background:${esc(c.color)}">${esc(ini)}</span><span><span class="m">${esc(t.merchant)}</span><span class="s">${bits.join(' · ')}</span></span><span class="a"${inc ? ' style="color:var(--ok)"' : ''}>${inc ? '+' : ''}${fmt((n > 1 ? cval(t) : +t.amount) - (inc ? 0 : rc || 0))}${rc ? `<span class="s" style="justify-content:flex-end">${inc ? fmt(rc) + ' descontado de gastos' : 'pagado ' + fmt(n > 1 ? cval(t) : +t.amount)}</span>` : n > 1 ? `<span class="s" style="justify-content:flex-end">de ${fmt(+t.amount)}</span>` : ''}</span></button>`;
 }
 
 function renderMovs(ci) {
   const q = norm(S.q);
   let L = visible();
   L = q ? L.filter(t => norm(t.merchant + ' ' + (t.note || '')).includes(q)) : L.filter(t => ncuo(t) == 1 ? base(t) == ci : charge(Object.assign({}, t, { ignore: false }), ci) > 0);
-  if (S.fcat) L = L.filter(t => t.cat == S.fcat);
+  if (S.fcat) { const AC = compOf(ci).asCat; L = L.filter(t => (AC.get(t.id) || t.cat) == S.fcat); }
   L.sort((a, b) => (b.date + (b.time || '')).localeCompare(a.date + (a.time || '')));
-  const tot = L.filter(t => !t.ignore && t.tipo != 'ingreso').reduce((a, t) => a + (q ? +t.amount : chargeN(t, ci)), 0);
+  const tot = L.filter(t => !t.ignore && (t.tipo != 'ingreso' || compOf(ci).asCat.has(t.id))).reduce((a, t) => a + (q ? +t.amount : chargeN(t, ci)), 0);
   $('#movsum').textContent = `${L.length} movimiento${L.length == 1 ? '' : 's'} · ${fmt(tot)}` + (q ? ' · búsqueda en todos los ciclos' : ` · ciclo ${cycName(ci)}`);
   let h = '', last = '';
   for (const t of L.slice(0, 500)) {
@@ -406,13 +414,13 @@ function renderCuenta(ci, C) {
   const cta = visible().filter(t => t.src == 'cuenta');
   const A = cta.filter(t => base(t) == ci).sort((a, b) => b.date.localeCompare(a.date) || (+a.ord || 0) - (+b.ord || 0));
   const sum = f => A.filter(f).reduce((a, t) => a + (+t.amount || 0), 0);
-  const ing = A.reduce((a, t) => a + incomeN(t, ci), 0), gas = A.reduce((a, t) => a + (t.tipo != 'ingreso' ? chargeN(t, ci) : 0), 0), exc = sum(t => t.tipo != 'ingreso' && t.ignore);
+  const ing = A.reduce((a, t) => a + incomeN(t, ci), 0), gas = A.reduce((a, t) => a + (t.tipo != 'ingreso' || compOf(ci).asCat.has(t.id) ? chargeN(t, ci) : 0), 0), exc = sum(t => t.tipo != 'ingreso' && t.ignore);
   const CL = compOf(ci).list.filter(k => k.g || k.i);
   const accs = Object.entries(S.cfg).filter(([k]) => k.startsWith('saldo_')).map(([k, v]) => { try { return Object.assign({ c: k.slice(6) }, JSON.parse(v)); } catch (e) { return null; } }).filter(Boolean);
   $('#ctasaldo').innerHTML = accs.length ? accs.map(a => `<div class="sub">Saldo ${esc(cardName(a.c).replace(/^Cuenta/, 'cuenta'))} al ${fds(a.fecha)}</div><div class="big">${fmt(a.saldo)}</div>`).join('') : '<div class="sub">Saldo de la cuenta</div><div class="big">—</div>';
   $('#ctakpi').innerHTML = [['Ingresos del ciclo', fmt(ing)], ['Gastos de la cuenta', fmt(gas)], ['Gastos con tarjetas', fmt(C.spent - gas)], ['Ingresos menos gastos', fmt(ing - C.spent)]].map(([a, b]) => `<div class="kpi"><span>${a}</span><b>${b}</b></div>`).join('');
   $('#ctanote').innerHTML = (exc ? `<p class="sub" style="margin-top:10px">No se cuentan ${fmt(exc)} en pagos de tarjetas y traspasos entre tus cuentas: esas compras ya están sumadas en cada tarjeta.</p>` : '') +
-    CL.map(k => `<p class="sub" style="margin-top:6px"><b>${esc(k.p.n || k.p.g || cat(k.p.c).name)}:</b> ${k.p.c ? 'gastos de ' + esc(cat(k.p.c).name) : 'gasto'} ${fmt(k.g)} − transferencia ${fmt(k.i)} → ${k.g > k.i ? 'cuenta ' + fmt(k.g - k.i) + ' como gasto' : k.i > k.g ? 'queda ' + fmt(k.i - k.g) + ' como ingreso' : 'no cuenta'}${!k.i && k.g ? ' (no llegó la transferencia este ciclo)' : ''}.</p>`).join('');
+    CL.map(k => k.p.c ? (k.i ? `<p class="sub" style="margin-top:6px"><b>${esc(k.p.n || cat(k.p.c).name)}:</b> ${fmt(k.i)} en reembolsos restados de ${esc(cat(k.p.c).name)} (gastos ${fmt(k.g)} → ${fmt(k.g - k.i)}).</p>` : '') : `<p class="sub" style="margin-top:6px"><b>${esc(k.p.n || k.p.g)}:</b> gasto ${fmt(k.g)} − transferencia ${fmt(k.i)} → ${k.g > k.i ? 'cuenta ' + fmt(k.g - k.i) + ' como gasto' : k.i > k.g ? 'queda ' + fmt(k.i - k.g) + ' como ingreso' : 'no cuenta'}${!k.i && k.g ? ' (no llegó la transferencia este ciclo)' : ''}.</p>`).join('');
   const H = []; for (let i = ci - 5; i <= ci; i++) H.push([i, cta.filter(t => base(t) == i).reduce((a, t) => a + incomeN(t, i), 0), calc(i).spent]);
   const m = Math.max(1, ...H.flatMap(h => [h[1], h[2]]));
   $('#ctahist').innerHTML = H.map(([i, a, b]) => `<div class="brow"><span>${cycShort(i)}</span><span class="t"><i style="width:${a / m * 100}%;background:var(--ok)"></i></span><b style="color:var(--ok)">${fmt(a)}</b></div><div class="brow"><span></span><span class="t"><i style="width:${b / m * 100}%"></i></span><b>${fmt(b)}</b></div>`).join('');
