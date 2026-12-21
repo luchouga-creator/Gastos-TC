@@ -382,7 +382,7 @@ function txRow(t, ci) {
   if (rc) bits.push(`<span class="chip">Compensado ${fmt(rc)}</span>`);
   if (t.note) bits.push(esc(t.note));
   const ini = (t.merchant || '?').replace(/[^A-Za-zÁÉÍÓÚÑ]/g, '').slice(0, 2).toUpperCase() || '$';
-  return `<button class="row${t.ignore ? ' off' : ''}" data-tx="${esc(t.id)}"><span class="ic" style="background:${esc(c.color)}">${esc(ini)}</span><span><span class="m">${esc(t.merchant)}</span><span class="s">${bits.join(' · ')}</span></span><span class="a"${inc ? ' style="color:var(--ok)"' : ''}>${inc ? '+' : ''}${fmt(n > 1 ? cval(t) : +t.amount)}${n > 1 ? `<span class="s" style="justify-content:flex-end">de ${fmt(+t.amount)}</span>` : ''}</span></button>`;
+  return `<button class="row${t.ignore ? ' off' : ''}" data-tx="${esc(t.id)}"><span class="ic" style="background:${esc(c.color)}">${esc(ini)}</span><span><span class="m">${esc(t.merchant)}</span><span class="s">${bits.join(' · ')}</span></span><span class="a"${inc ? ' style="color:var(--ok)"' : ''}>${inc ? '+' : ''}${fmt((n > 1 ? cval(t) : +t.amount) - (rc || 0))}${rc ? `<span class="s" style="justify-content:flex-end">${inc ? 'recibido' : 'pagado'} ${fmt(n > 1 ? cval(t) : +t.amount)}</span>` : n > 1 ? `<span class="s" style="justify-content:flex-end">de ${fmt(+t.amount)}</span>` : ''}</span></button>`;
 }
 
 function renderMovs(ci) {
