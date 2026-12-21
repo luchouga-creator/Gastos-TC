@@ -602,6 +602,10 @@ function openTx(t, preset) {
   const src = { ifttt: 'Importado desde la notificación de Santander', estado: 'Importado desde el estado de cuenta', manual: 'Ingresado a mano', pegado: 'Importado desde los movimientos copiados del banco', cuenta: 'Importado desde la cartola de la cuenta' };
   $('#tx-info').textContent = t ? [src[t.src] || '', t.time, t.card ? cardName(t.card) : '', t.by ? 'por ' + t.by : '', t.stmt ? 'cuadrado con el estado de cuenta' : ''].filter(Boolean).join(' · ') : '';
   if (!t && !preset) $('#tx-cat').value = guessCat('');
+  // Un ingreso no tiene categoría, cuotas ni gasto fijo: esos campos se esconden.
+  const inc = !!(t && t.tipo == 'ingreso');
+  [$('#tx-cat').closest('label'), $('#tx-cuotas').closest('.f2'), $('#tx-defer').closest('.f2'), $('#tx-remember').closest('label')].forEach(el => { if (el) el.style.display = inc ? 'none' : ''; });
+  if (inc) $('#tx-remember').checked = false;
   $('#dtx').showModal();
 }
 $('#tx-merchant').addEventListener('change', () => { if (!S.editTx && $('#tx-merchant').value) { $('#tx-cat').value = guessCat($('#tx-merchant').value); const f = matchFixed($('#tx-merchant').value); if (f) $('#tx-fixed').value = f; } });
@@ -613,6 +617,7 @@ $('#ftx').addEventListener('submit', e => {
   const tmp = Object.assign({}, t || {}, d);
   d.defer = defer; d.ini = n > 1 ? mk(base(tmp) + defer) : '';
   const ops = [];
+  if (t && t.tipo == 'ingreso') { d.cat = t.cat || ''; d.cuotas = 1; d.cuotaVal = ''; d.fixedId = ''; }
   if (t && t.cat != d.cat) d.catManual = true; // la elección a mano manda sobre las reglas automáticas
   if (t) ops.push({ table: 'Movimientos', rows: [Object.assign({ id: t.id }, d)] });
   else ops.push({ table: 'Movimientos', rows: [Object.assign({ id: 'm' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), src: 'manual', by: LS.get('me', ''), created: Date.now() }, d)] });
