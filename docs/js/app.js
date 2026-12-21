@@ -851,16 +851,32 @@ async function previewFile() {
     const P = Statement.parseCuenta(await Statement.readSheet(new Uint8Array(await f.arrayBuffer())));
     if (!P.ok) throw new Error('No reconocí la cartola: el archivo debe tener columnas Fecha, Detalle, Cargo y Abono.');
     S.imp = planCuenta(P);
-    const d = P.movs.map(m => m.date).sort(), I = S.imp;
-    $('#imp-sum').innerHTML = `${esc(P.tipo)}${I.banco ? ' ' + esc(I.banco) : ''} ••${esc(I.card.slice(3))}: leí <b>${P.movs.length}</b> movimientos del ${fds(d[0])} al ${fds(d[d.length - 1])}. ` +
-      (I.nuevos.length ? `Se agregarán <b>${I.nuevos.length}</b>: ingresos ${fmt(I.ing)} (${I.nIng}), gastos ${fmt(I.gas)} (${I.nGas})` + (I.nExc ? ` y ${I.nExc} ${I.nExc == 1 ? 'pago de tarjeta o traspaso que no se cuenta' : 'pagos de tarjetas o traspasos que no se cuentan'} (${fmt(I.exc)})` : '') + '. ' : 'No hay movimientos nuevos. ') +
-      (I.existentes ? `${I.existentes} ya estaban en la app. ` : '') +
-      (I.cambian ? `En tu otra cuenta, ${I.cambian} movimiento${I.cambian == 1 ? '' : 's'} se marcará${I.cambian == 1 ? '' : 'n'} como traspaso entre tus cuentas.` : '');
-    $('#imp-go').disabled = !(I.rows.length || I.cfg);
+    cuentaSummary(P, `${esc(P.tipo)}${S.imp.banco ? ' ' + esc(S.imp.banco) : ''} ••${esc(S.imp.card.slice(3))}: `);
   } catch (err) { S.imp = null; $('#imp-sum').textContent = err.message; }
+}
+function cuentaSummary(P, pre, extra) {
+  const d = P.movs.map(m => m.date).sort(), I = S.imp;
+  $('#imp-sum').innerHTML = `${pre}leí <b>${P.movs.length}</b> movimientos del ${fds(d[0])} al ${fds(d[d.length - 1])}. ` +
+    (I.nuevos.length ? `Se agregarán <b>${I.nuevos.length}</b>: ingresos ${fmt(I.ing)} (${I.nIng}), gastos ${fmt(I.gas)} (${I.nGas})` + (I.nExc ? ` y ${I.nExc} ${I.nExc == 1 ? 'pago de tarjeta o traspaso que no se cuenta' : 'pagos de tarjetas o traspasos que no se cuentan'} (${fmt(I.exc)})` : '') + '. ' : 'No hay movimientos nuevos. ') +
+    (I.existentes ? `${I.existentes} ya estaban en la app. ` : '') +
+    (I.cambian ? `En tu otra cuenta, ${I.cambian} movimiento${I.cambian == 1 ? '' : 's'} se marcará${I.cambian == 1 ? '' : 'n'} como traspaso entre tus cuentas.` : '') + (extra || '');
+  $('#imp-go').disabled = !(I.rows.length || I.cfg);
+}
+/** Movimientos de una cuenta copiados de la web: se tratan como la cartola (traspasos fuera, abonos como ingresos). */
+function previewPasteCuenta(card) {
+  const P = Statement.parsePasteCuenta($('#imp-text').value);
+  if (!P.ok) { S.imp = null; $('#imp-go').disabled = true; $('#imp-sum').textContent = $('#imp-text').value.trim() ? 'No reconocí movimientos de cuenta en el texto. Copia la tabla completa: Fecha, Detalle, Monto cargo, Monto abono y Saldo.' : ''; return; }
+  const info = ctaInfo(card);
+  Object.assign(P, { cuenta: card.slice(3), banco: info.banco || '', tipo: info.tipo || 'Cuenta corriente', titular: '' });
+  S.imp = planCuenta(P);
+  cuentaSummary(P, esc(cardName(card)) + ': ', P.skip.length ? ` Se omitieron ${P.skip.length} líneas (encabezados o sin monto).` : '');
 }
 function previewImport() {
   if ($('#imp-file').value) $('#imp-file').value = '';
+  const card = $('#imp-card').value;
+  if (isCta(card)) return previewPasteCuenta(card);
+  // Si lo pegado tiene columnas de cargo y abono, es de una cuenta: hay que elegirla arriba.
+  if (/monto cargo\s*\t\s*monto abono/i.test($('#imp-text').value)) { S.imp = null; $('#imp-go').disabled = true; $('#imp-sum').textContent = 'Esto parece la lista de movimientos de una cuenta: elige la cuenta arriba, en "Tarjeta o cuenta".'; return; }
   const { movs, skip } = Statement.parsePaste($('#imp-text').value);
   S.imp = movs.length ? planImport(movs, $('#imp-card').value) : null;
   $('#imp-go').disabled = !(S.imp && S.imp.rows.length);

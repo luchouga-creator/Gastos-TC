@@ -472,6 +472,48 @@ const Statement = (() => {
     return { movs: out, skip };
   }
 
+  /** Movimientos de una cuenta (corriente o vista) copiados desde la web de Santander. Cada línea, separada por tabulaciones:
+      "21/1221 de diciembre de 2026  Cargo  Detalle  -$10.000menos diez mil pesos  [+$abono…]  $4.045.910cuatro millones…".
+      Los montos traen su lectura en palabras pegada: se toma solo la cifra. El signo o la columna dicen si es cargo o abono. */
+  function parsePasteCuenta(text, hoy) {
+    const today = hoy || new Date().toISOString().slice(0, 10);
+    const amt = s => { const m = /^\s*([+-])?\s?\$\s?([\d.]+)(?:,\d+)?/.exec(s || ''); return m ? { sign: m[1] || '', v: +m[2].replace(/\./g, '') } : null; };
+    const movs = [], skip = [];
+    let head = null;
+    for (const raw of String(text || '').split(/\r?\n/)) {
+      if (!raw.trim()) continue;
+      const c = raw.replace(/\u00a0/g, ' ').split('\t').map(s => s.trim());
+      if (/^fecha$/i.test(c[0])) { head = c.map(s => s.toLowerCase()); continue; }
+      const f = /^(\d{1,2})\/(\d{1,2})(?:\/(\d{4}|\d{2}))?/.exec(c[0] || '');
+      if (!f || c.length < 3) { skip.push(raw); continue; }
+      // "01/121 de diciembre de 2026": día y mes salen del "01/12" (el texto en palabras viene pegado); de las palabras solo el año.
+      const sp = /\bde (\d{4})\s*$/i.exec(c[0]);
+      let y = sp ? +sp[1] : f[3] ? +(f[3].length == 2 ? '20' + f[3] : f[3]) : +today.slice(0, 4);
+      const dd = f[1].padStart(2, '0'), mm = f[2].padStart(2, '0');
+      if (!sp && !f[3] && `${y}-${mm}-${dd}` > today) y--;
+      const date = `${y}-${mm}-${dd}`;
+      // Columnas: con encabezado se usan por nombre; sin él, "Tipo" (Cargo/Abono) es opcional y el detalle es el primer texto que no es monto.
+      const col = rx => head ? head.findIndex(h => rx.test(h)) : -1;
+      let iT = col(/^tipo/), iD = col(/detalle|descrip|glosa/), iC = col(/cargo/), iA = col(/abono/), iS = col(/saldo/);
+      if (iD < 0) { iT = /^(cargo|abono)$/i.test(c[1]) ? 1 : -1; iD = iT == 1 ? 2 : 1; }
+      const desc = (c[iD] || '').replace(/\s+/g, ' ').trim();
+      let cargo = 0, abono = 0, saldo = null;
+      if (iC >= 0 || iA >= 0) { const a = amt(c[iC]), b = amt(c[iA]); if (a) cargo = a.v; if (b) abono = b.v; }
+      else {
+        const ms = c.slice(iD + 1).map(amt).filter(Boolean);
+        if (ms[0]) { const tipo = iT >= 0 ? c[iT] : ''; if (/^abono/i.test(tipo) || (!/^cargo/i.test(tipo) && ms[0].sign == '+')) abono = ms[0].v; else cargo = ms[0].v; }
+        if (ms.length > 1) saldo = ms[ms.length - 1].v;
+      }
+      if (iS >= 0) { const s = amt(c[iS]); if (s) saldo = s.v; }
+      if (!desc || !(cargo || abono)) { skip.push(raw); continue; }
+      movs.push({ date, desc, cargo, abono, saldo });
+    }
+    // Como en las cartolas: "ord" 0 = el más reciente del día (la web lista del más nuevo al más antiguo).
+    if (movs.length > 1 && movs[0].date < movs[movs.length - 1].date) movs.reverse();
+    movs.forEach((m, i) => m.ord = i);
+    return { ok: movs.length > 0, movs, skip };
+  }
+
   /* ---------- Excel (.xlsx) y CSV de la cuenta corriente ---------- */
   /** Abre un .xlsx (zip) con las herramientas del navegador y devuelve las filas de la primera hoja.
       Las celdas numéricas vienen como número; el resto como texto. */
@@ -558,5 +600,5 @@ const Statement = (() => {
     return r;
   }
 
-  return { read, parse, lines, parsePaste, readSheet, parseCuenta };
+  return { read, parse, lines, parsePaste, parsePasteCuenta, readSheet, parseCuenta };
 })();
