@@ -578,7 +578,8 @@ function reconcile(id0, r, extra) {
 async function autoRead() {
   if (S.reading || !LS.get('pdfpass', '')) return;
   // Cada estado de cuenta se intenta una sola vez por sesión: si falla, queda marcado y no se repite en bucle.
-  const pend = [...S.estados.values()].filter(e => (e.estado == 'pendiente' || e.estado == 'omitido' || (e.estado == 'error' && /atob|decoded|formato desconocido|formato esperado/i.test(e.nota || ''))) && e.msgId && !S.tried.has(e.id)).sort((a, b) => String(a.fecha).localeCompare(String(b.fecha)));
+  // La cartola de la cuenta vista (Cuentamática) la dejaba de lado una versión anterior de la app: se vuelve a leer.
+  const pend = [...S.estados.values()].filter(e => (e.estado == 'pendiente' || e.estado == 'omitido' || (e.estado == 'otra' && /cuentam/i.test(e.subject || '')) || (e.estado == 'error' && /atob|decoded|formato desconocido|formato esperado/i.test(e.nota || ''))) && e.msgId && !S.tried.has(e.id)).sort((a, b) => String(a.fecha).localeCompare(String(b.fecha)));
   if (!pend.length) return;
   let ok = 0, bad = 0;
   for (let i = 0; i < pend.length; i++) {
