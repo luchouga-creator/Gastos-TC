@@ -245,6 +245,51 @@ const Statement = (() => {
     return r;
   }
 
+  /** Cartola de cuenta vista Santander ("Cuentamática", PDF mensual por correo): columnas CHEQUES Y CARGOS, DEPOSITOS Y ABONOS
+      y SALDO; la fecha va solo en el primer movimiento de cada día y cada día cierra con una línea "--- Saldo Dia ---". */
+  function parseCartolaVista(L) {
+    const T = L.map(l => l.text);
+    const per = T.map(t => /(\d{2})\/(\d{2})\/(\d{4})\s+(\d{2})\/(\d{2})\/(\d{4})\s+\d+\s+de\s+\d+/i.exec(t)).find(Boolean);
+    const r = { ok: false, kind: 'cuenta', banco: 'Santander', tipo: 'Cuenta vista', moneda: 'CLP', movs: [] };
+    if (!per) return r;
+    r.desde = `${per[3]}-${per[2]}-${per[1]}`; r.hasta = `${per[6]}-${per[5]}-${per[4]}`;
+    const tit = T.slice(0, 6).find(t => /^[A-ZÁÉÍÓÚÑ]+(\s+[A-ZÁÉÍÓÚÑ]+){2,}$/.test(t.trim()) && !/CUENTAM[AÁ]TICA|VISTA/i.test(t));
+    if (tit) r.titular = nombrePrimero(tit.trim());
+    const num = T.map(t => /^(\d-\d{3}-\d{2}-\d{5}-\d)\b/.exec(t)).find(Boolean); r.cuenta = num ? num[1].replace(/\D/g, '') : '';
+    const n = s => +s.replace(/\./g, '').replace(',', '.');
+    const iR = T.findIndex(t => /^Saldo Inicial\b.*Saldo Final$/i.test(t));
+    if (iR >= 0) { const v = (T[iR + 1] || '').split(/\s+/); if (v.length >= 4) { r.saldoInicial = n(v[0]); r.saldoFinal = n(v[v.length - 1]); } }
+    let col = null, on = false, date = '', last = null;
+    const AMT = /^[\d.]+(,\d+)?$/;
+    for (const l of L) {
+      const t = l.text;
+      if (/^FECHA\b.*\bCHEQUES\b.*\bDEPOSITOS\b.*\bSALDO\b/i.test(t)) {
+        const c = l.items.find(i => /^CHEQUES$/i.test(i.s)), a = l.items.find(i => /^DEPOSITOS$/i.test(i.s)), s = l.items.find(i => /^SALDO$/i.test(i.s));
+        if (c && a && s) { const m = i => i.x + i.w / 2; col = { ca: (m(c) + m(a)) / 2, as: (m(a) + m(s)) / 2, d: m(c) - 40 }; on = true; }
+        continue;
+      }
+      if (/^Resumen de Comisiones|^MENSAJES/i.test(t)) { on = false; continue; }
+      if (!on || !col) continue;
+      if (/^-+\s*Saldo Dia\s*-+/i.test(t)) { const v = l.items[l.items.length - 1]; if (last && last.saldo == null && AMT.test(v.s)) last.saldo = n(v.s); continue; }
+      const d = /^(\d{2})\/(\d{2})$/.exec(l.items[0].s);
+      if (d) { let y = +per[6]; if (`${y}-${d[2]}-${d[1]}` > r.hasta) y--; date = `${y}-${d[2]}-${d[1]}`; }
+      if (!date) continue;
+      const m = { date, cargo: 0, abono: 0, saldo: null }, desc = [];
+      for (const it of l.items) {
+        const mid = it.x + it.w / 2;
+        if (AMT.test(it.s) && /\./.test(it.s) && mid > col.d) { if (mid > col.as) m.saldo = n(it.s); else if (mid > col.ca) m.abono = n(it.s); else m.cargo = n(it.s); }
+        else if (it.x >= 150 && mid < col.d) desc.push(it.s);
+      }
+      // Primero viene el RUT o número de cuenta del destinatario, que no es parte del nombre.
+      if (desc.length > 1 && /^\d{7,}[\dK]?$/i.test(desc[0])) desc.shift();
+      m.desc = desc.join(' ').replace(/\s+/g, ' ').trim();
+      if (m.desc && (m.cargo || m.abono)) { r.movs.push(m); last = m; }
+    }
+    r.movs.reverse().forEach((m, i) => m.ord = i);
+    r.ok = r.movs.length > 0;
+    return r;
+  }
+
   /** Cartola de cuenta corriente Scotiabank (PDF mensual por correo): fechas "02 / NOV", columnas CARGO, ABONO y SALDO DIARIO. */
   function parseCartolaScotia(L) {
     const T = L.map(l => l.text), MES = { ENE: 1, FEB: 2, MAR: 3, ABR: 4, MAY: 5, JUN: 6, JUL: 7, AGO: 8, SEP: 9, OCT: 10, NOV: 11, DIC: 12 };
@@ -282,6 +327,7 @@ const Statement = (() => {
   function parse(L) {
     const T = L.map(l => l.text);
     if (T.some(t => /^ESTADO DE CUENTA CORRIENTE/i.test(t)) && T.some(t => /SCOTIABANK/i.test(t) || /^SR\(A\):/i.test(t))) return parseCartolaScotia(L);
+    if (T.some(t => /CARTOLA DESDE HASTA/i.test(t)) && T.some(t => /^ESTADO CUENTAM[AÁ]TICA|^CUENTA VISTA/i.test(t)) && T.some(t => /^FECHA\b.*\bCHEQUES\b.*\bDEPOSITOS\b/i.test(t))) return parseCartolaVista(L);
     if (T.some(t => /CARTOLA DESDE HASTA/i.test(t)) && T.some(t => /^CUENTA CORRIENTE|CUENTA CORRIENTE ML/i.test(t))) return parseCartolaSantander(L);
     if (T.some(t => /TARJETA CENCOSUD SCOTIABANK/i.test(t))) return parseCencosud(T);
     if (T.some(t => /^CLIENTE CMR\b/.test(t))) return parseCMR(T);

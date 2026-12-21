@@ -174,8 +174,9 @@ const usdRate = () => +S.cfg.usd || 950;
 const BANCO = { santander: 'Santander', cencosud: 'Cencosud Scotiabank', scotiabank: 'Visa Scotiabank', cmr: 'CMR Falabella' };
 const cardBank = c => { for (const e of S.estados.values()) if (e.tarjeta == c && e.banco) return BANCO[e.banco]; return ''; };
 const isCta = c => /^cta/.test(c || '');
-const ctaBank = c => { try { return JSON.parse(S.cfg['saldo_' + c] || '{}').banco || ''; } catch (e) { return ''; } };
-const cardName = c => c ? (cards()[c] || (isCta(c) ? 'Cuenta corriente ' + (ctaBank(c) ? ctaBank(c) + ' ' : '') + '••' + c.slice(3) : cardBank(c) ? cardBank(c) + ' ••' + c : 'Tarjeta ••' + c)) : '';
+const ctaInfo = c => { try { return JSON.parse(S.cfg['saldo_' + c] || '{}'); } catch (e) { return {}; } };
+const ctaBank = c => ctaInfo(c).banco || '';
+const cardName = c => c ? (cards()[c] || (isCta(c) ? (ctaInfo(c).tipo || 'Cuenta corriente') + ' ' + (ctaBank(c) ? ctaBank(c) + ' ' : '') + '••' + c.slice(3) : cardBank(c) ? cardBank(c) + ' ••' + c : 'Tarjeta ••' + c)) : '';
 
 function norm(m) {
   return String(m || '').toUpperCase().normalize('NFD').replace(/[̀-ͯ]/g, '')
@@ -826,9 +827,10 @@ function planCuenta(P) {
   }
   const last = P.movs.filter(m => m.saldo != null).sort((a, b) => b.date.localeCompare(a.date) || a.ord - b.ord)[0];
   let prev = {}; try { prev = JSON.parse(S.cfg['saldo_' + card] || '{}'); } catch (e) {}
-  const banco = P.banco || prev.banco || '';
+  const banco = P.banco || prev.banco || '', tipo = /vista/i.test(P.tipo || '') ? 'Cuenta vista' : prev.tipo || '';
   const cfg = [];
-  if (last && (!prev.fecha || prev.fecha < last.date || (prev.fecha == last.date && (prev.saldo != last.saldo || prev.banco != banco)))) cfg.push({ id: 'saldo_' + card, value: JSON.stringify({ saldo: last.saldo, fecha: last.date, banco }) });
+  if (last && (!prev.fecha || prev.fecha < last.date || (prev.fecha == last.date && (prev.saldo != last.saldo || prev.banco != banco || (prev.tipo || '') != tipo)))) cfg.push({ id: 'saldo_' + card, value: JSON.stringify(Object.assign({ saldo: last.saldo, fecha: last.date, banco }, tipo ? { tipo } : {})) });
+  else if (tipo && prev.tipo != tipo && prev.fecha) cfg.push({ id: 'saldo_' + card, value: JSON.stringify(Object.assign({}, prev, { tipo })) });
   if (titular && titular != S.cfg.titular) cfg.push({ id: 'titular', value: titular });
   return Object.assign({ rows: rows.concat(upd), nuevos: rows, existentes, card, cfg: cfg.length ? cfg : null, banco, cambian: upd.length, all: A }, T);
 }

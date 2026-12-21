@@ -339,8 +339,8 @@ const BANCOS = [
   { id: 'cencosud', de: 'notificaciones@cencosudscotiabank.cl' },
   { id: 'scotiabank', de: 'scotiabank@eeccdigital.cl', reenvio: 'Estado de cuenta tarjeta de crédito Visa Scotiabank', asunto: /Visa Scotiabank|estado de cuenta/i },
   { id: 'cmr', de: 'EstadodeCuenta@cmr.cl' },
-  // Cartolas mensuales de cuenta corriente (no son de tarjeta: no definen ciclos).
-  { id: 'santander', tipo: 'cuenta', de: 'mensajeria@santander.cl', asuntoQ: '"cuenta corriente" OR "cartola mensual de cuentas"', asunto: /^Cuenta Corriente|^Cartola Mensual de Cuentas/i },
+  // Cartolas mensuales de cuenta corriente y cuenta vista (Cuentamática) (no son de tarjeta: no definen ciclos).
+  { id: 'santander', tipo: 'cuenta', de: 'mensajeria@santander.cl', asuntoQ: '"cuenta corriente" OR "cartola mensual de cuentas" OR cuentamatica OR cuentamática', asunto: /^Cuenta Corriente|^Cartola Mensual de Cuentas|^Cuentam[aá]tica/i },
   { id: 'scotiabank', tipo: 'cuenta', de: 'cartolas.info@scotiabank.cl', reenvio: 'Cartola Scotiabank', asunto: /^(\w{2,3}:\s*)*Cartola Scotiabank/i }
 ];
 
