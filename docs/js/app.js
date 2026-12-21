@@ -200,14 +200,15 @@ function matchFixed(m) { const N = ' ' + norm(m) + ' '; for (const f of S.fixed.
 /* ---------- pagos compensados ----------
    Un gasto (por texto, en cualquier tarjeta o cuenta) que otra persona devuelve por transferencia. En cada ciclo
    se descuenta lo transferido del gasto y la misma cifra del ingreso: queda solo tu parte o, si sobra, ingreso. */
-const comps = () => { try { const L = JSON.parse(S.cfg.compensa || '[]'); return Array.isArray(L) ? L.filter(p => p && p.g && p.i) : []; } catch (e) { return []; } };
+// Cada uno: n (nombre), g (texto del gasto) o c (categoría completa, p. ej. reembolsos del seguro contra Farmacia), i (quién transfiere).
+const comps = () => { try { const L = JSON.parse(S.cfg.compensa || '[]'); return Array.isArray(L) ? L.filter(p => p && (p.g || p.c) && p.i) : []; } catch (e) { return []; } };
 const hasWords = (m, k) => { const N = ' ' + norm(m) + ' ', W = norm(k).split(' ').filter(Boolean); return W.length > 0 && W.every(w => N.includes(' ' + w + ' ')); };
 const COMP = new Map();
 function compOf(ci) {
   if (COMP.has(ci)) return COMP.get(ci);
   const red = new Map(), list = [], tx = live();
   for (const p of comps()) {
-    const G = tx.filter(t => t.tipo != 'ingreso' && hasWords(t.merchant, p.g)).map(t => [t, charge(t, ci)]).filter(x => x[1] > 0);
+    const G = tx.filter(t => t.tipo != 'ingreso' && (p.c ? t.cat == p.c : hasWords(t.merchant, p.g))).map(t => [t, charge(t, ci)]).filter(x => x[1] > 0);
     const I = tx.filter(t => t.tipo == 'ingreso' && base(t) == ci && hasWords(t.merchant, p.i)).map(t => [t, +t.amount || 0]);
     const g = G.reduce((a, x) => a + x[1], 0), i = I.reduce((a, x) => a + x[1], 0);
     let cut = Math.min(g, i);
@@ -411,7 +412,7 @@ function renderCuenta(ci, C) {
   $('#ctasaldo').innerHTML = accs.length ? accs.map(a => `<div class="sub">Saldo ${esc(cardName(a.c).replace(/^Cuenta/, 'cuenta'))} al ${fds(a.fecha)}</div><div class="big">${fmt(a.saldo)}</div>`).join('') : '<div class="sub">Saldo de la cuenta</div><div class="big">—</div>';
   $('#ctakpi').innerHTML = [['Ingresos del ciclo', fmt(ing)], ['Gastos de la cuenta', fmt(gas)], ['Gastos con tarjetas', fmt(C.spent - gas)], ['Ingresos menos gastos', fmt(ing - C.spent)]].map(([a, b]) => `<div class="kpi"><span>${a}</span><b>${b}</b></div>`).join('');
   $('#ctanote').innerHTML = (exc ? `<p class="sub" style="margin-top:10px">No se cuentan ${fmt(exc)} en pagos de tarjetas y traspasos entre tus cuentas: esas compras ya están sumadas en cada tarjeta.</p>` : '') +
-    CL.map(k => `<p class="sub" style="margin-top:6px"><b>${esc(k.p.n || k.p.g)}:</b> gasto ${fmt(k.g)} − transferencia ${fmt(k.i)} → ${k.g > k.i ? 'cuenta ' + fmt(k.g - k.i) + ' como gasto' : k.i > k.g ? 'queda ' + fmt(k.i - k.g) + ' como ingreso' : 'no cuenta'}${!k.i && k.g ? ' (no llegó la transferencia este ciclo)' : ''}.</p>`).join('');
+    CL.map(k => `<p class="sub" style="margin-top:6px"><b>${esc(k.p.n || k.p.g || cat(k.p.c).name)}:</b> ${k.p.c ? 'gastos de ' + esc(cat(k.p.c).name) : 'gasto'} ${fmt(k.g)} − transferencia ${fmt(k.i)} → ${k.g > k.i ? 'cuenta ' + fmt(k.g - k.i) + ' como gasto' : k.i > k.g ? 'queda ' + fmt(k.i - k.g) + ' como ingreso' : 'no cuenta'}${!k.i && k.g ? ' (no llegó la transferencia este ciclo)' : ''}.</p>`).join('');
   const H = []; for (let i = ci - 5; i <= ci; i++) H.push([i, cta.filter(t => base(t) == i).reduce((a, t) => a + incomeN(t, i), 0), calc(i).spent]);
   const m = Math.max(1, ...H.flatMap(h => [h[1], h[2]]));
   $('#ctahist').innerHTML = H.map(([i, a, b]) => `<div class="brow"><span>${cycShort(i)}</span><span class="t"><i style="width:${a / m * 100}%;background:var(--ok)"></i></span><b style="color:var(--ok)">${fmt(a)}</b></div><div class="brow"><span></span><span class="t"><i style="width:${b / m * 100}%"></i></span><b>${fmt(b)}</b></div>`).join('');
@@ -674,7 +675,7 @@ $('#cfgform').addEventListener('submit', e => {
   save({ table: 'Config', rows: [{ id: 'closeDay', value: $('#cfg-close').value }, { id: 'usd', value: $('#cfg-usd').value || '950' }, { id: 'alertEmails', value: $('#cfg-mails').value.trim() }, { id: 'cards', value: JSON.stringify(cs) }] });
   S.cfgDirty = false; toast('Ajustes guardados');
 });
-const compRow = p => `<div class="crow" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;align-items:end"><label>Nombre<input class="f" data-k="n" value="${esc(p.n || '')}" placeholder="Crédito de consumo"></label><label>Texto del gasto<input class="f" data-k="g" value="${esc(p.g || '')}" placeholder="N° del crédito"></label><label>Quién transfiere<input class="f" data-k="i" value="${esc(p.i || '')}" placeholder="Nombre Apellido"></label><button class="btn sm" type="button" data-delcomp>Quitar</button></div>`;
+const compRow = p => `<div class="crow" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;align-items:end"><label>Nombre<input class="f" data-k="n" value="${esc(p.n || '')}" placeholder="Crédito de consumo"></label><label>Texto del gasto<input class="f" data-k="g" value="${esc(p.g || '')}" placeholder="N° del crédito"></label><label>O toda una categoría<select class="f" data-k="c"><option value="">—</option>${catsSorted().map(c => `<option value="${esc(c.id)}"${c.id == p.c ? ' selected' : ''}>${esc(c.name)}</option>`).join('')}</select></label><label>Quién transfiere<input class="f" data-k="i" value="${esc(p.i || '')}" placeholder="Nombre Apellido"></label><button class="btn sm" type="button" data-delcomp>Quitar</button></div>`;
 function renderComp() { if (!S.compDirty && $('#complist')) $('#complist').innerHTML = comps().map(compRow).join('') || '<p class="muted">Ninguno aún.</p>'; }
 if ($('#compform')) {
 $('#addcomp').onclick = () => { if (!$('#complist .crow')) $('#complist').innerHTML = ''; $('#complist').insertAdjacentHTML('beforeend', compRow({})); S.compDirty = true; };
@@ -682,7 +683,7 @@ $('#complist').addEventListener('click', e => { const b = e.target.closest('[dat
 $('#compform').addEventListener('input', () => S.compDirty = true);
 $('#compform').addEventListener('submit', e => {
   e.preventDefault();
-  const L = [...document.querySelectorAll('#complist .crow')].map(r => { const o = {}; r.querySelectorAll('[data-k]').forEach(i => o[i.dataset.k] = i.value.trim()); return o; }).filter(o => o.g && o.i);
+  const L = [...document.querySelectorAll('#complist .crow')].map(r => { const o = {}; r.querySelectorAll('[data-k]').forEach(i => o[i.dataset.k] = i.value.trim()); return o; }).filter(o => (o.g || o.c) && o.i);
   save({ table: 'Config', rows: [{ id: 'compensa', value: JSON.stringify(L) }] });
   S.compDirty = false; toast('Pagos compensados guardados');
 });
