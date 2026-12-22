@@ -822,6 +822,12 @@ function ownName(s, titular) {
   return N.includes(w[0]) && (N.includes(ap) || (w.length >= 3 && N.includes(w[1])) || N.some(k => k.length >= 2 && k != w[0] && ap.startsWith(k) && N.indexOf(k) > N.indexOf(w[0])));
 }
 const XFER = /\b(TEF|TRANSF|TRASPASO)/i;
+/** ¿La transferencia nombra a otra persona o empresa? Entonces no es un traspaso propio, aunque coincidan monto y fecha. */
+function tercero(merchant, titular) {
+  const m = /^Transferencia (?:de|a) (.+)$/i.exec(merchant || ''), yo = norm(titular).split(' ')[0]; if (!m || !yo) return false;
+  const N = norm(m[1]);
+  return /[A-Z]{3}/.test(N) && !N.split(' ').includes(yo) && !/\b(BANCO|SCOTIA\w*|SANTANDER|INTERNET|OTROS?|CTA|CUENTA|FONDOS|PROPIAS?|TERCEROS)\b/.test(N);
+}
 function catCta(merchant, desc) {
   const r = S.rules.get(ruleKey(merchant)); if (r && S.cats.has(r.cat)) return r.cat;
   for (const [rx, id] of CTA_CAT) if (rx.test(desc) && S.cats.has(id)) return id;
@@ -849,8 +855,8 @@ function planCuenta(P) {
     let ignore = false, note = '';
     if (CTA_PROPIA.test(m.desc) || ownName(merchant, titular)) { ignore = true; note = 'Traspaso entre tus cuentas'; }
     else if (!inc && CTA_TARJETA.test(m.desc)) { ignore = true; note = /DIVISAS/i.test(m.desc) ? 'Compra de dólares (pago de la tarjeta en dólares)' : 'Pago de tarjeta: sus compras ya están contadas'; }
-    if (XFER.test(m.desc) && (!ignore || /^Traspaso/.test(note))) {
-      const p = others.find(t => !used.has(t.id) && (t.tipo == 'ingreso') != inc && +t.amount === amount && Math.abs(dd(pd(t.date), pd(m.date))) <= 3 && XFER.test(t.merchant));
+    if (XFER.test(m.desc) && (!ignore || /^Traspaso/.test(note)) && !tercero(merchant, titular)) {
+      const p = others.find(t => !used.has(t.id) && (t.tipo == 'ingreso') != inc && +t.amount === amount && Math.abs(dd(pd(t.date), pd(m.date))) <= 3 && XFER.test(t.merchant) && !tercero(t.merchant, titular));
       if (p && (ignore || (p.ignore && /^Traspaso/.test(p.note || '')))) {
         used.add(p.id); ignore = true; note = 'Traspaso entre tus cuentas';
         if (!p.ignore) upd.push({ id: p.id, ignore: true, note });
