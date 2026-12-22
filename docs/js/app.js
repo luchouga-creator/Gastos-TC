@@ -225,6 +225,22 @@ const chargeN = (t, ci) => { if (compOf(ci).asCat.has(t.id)) return t.ignore || 
 /** Lo que cuenta de un ingreso en el ciclo (la parte usada para compensar no es ingreso). */
 const incomeN = (t, ci) => t.tipo == 'ingreso' && !t.ignore && !compOf(ci).asCat.has(t.id) ? (+t.amount || 0) - (compOf(ci).red.get(t.id) || 0) : 0;
 
+/* ---------- tipos de ingreso ----------
+   Se guardan en el campo cat del ingreso (ids con prefijo i_, para no chocar con las categorías de gasto). Si el ingreso
+   no tiene tipo elegido, se deduce de la regla recordada para quien transfiere o de palabras del texto. */
+const ITIPOS = [['i_sueldo', 'Sueldo', '#2f9e44'], ['i_honorarios', 'Honorarios y proyectos', '#1c7ed6'], ['i_arriendo', 'Arriendos', '#f08c00'], ['i_reembolso', 'Reembolsos y devoluciones', '#ae3ec9'], ['i_venta', 'Ventas', '#0c8599'], ['i_otros', 'Otros ingresos', '#868e96']];
+const ITMAP = new Map(ITIPOS.map(([id, name, color]) => [id, { id, name, color }]));
+const ITKW = [[/REMUNERACI|SUELDO|N[OÓ]MINA|LIQUIDACI[OÓ]N|AGUINALDO|BONO\b/i, 'i_sueldo'], [/HONORARIO|BOLETA/i, 'i_honorarios'], [/ARRIENDO|ARRENDAMIENTO/i, 'i_arriendo'], [/DEVOLUCI|REEMBOLSO|TESORER|REVERSO|\bSII\b|SEGURO/i, 'i_reembolso'], [/\bVENTA/i, 'i_venta']];
+const incKey = m => 'i:' + ruleKey(m);
+function guessInc(m) {
+  const r = S.rules.get(incKey(m)); if (r && ITMAP.has(r.cat)) return r.cat;
+  for (const [rx, id] of ITKW) if (rx.test(m || '')) return id;
+  return 'i_otros';
+}
+const itype = t => ITMAP.has(t.cat) ? t.cat : guessInc(t.merchant);
+/** Ingresos del ciclo (todas las cuentas y los anotados a mano), ya sin lo que compensa gastos. */
+const incomeOf = ci => visible().filter(t => t.tipo == 'ingreso' && base(t) == ci).map(t => [t, incomeN(t, ci)]).filter(x => x[1] > 0);
+
 /* ---------- cálculo de un ciclo ---------- */
 function calc(ci) {
   const R = cycRange(ci), tx = live();
@@ -313,6 +329,12 @@ function renderResumen(ci, C) {
   }
   if (C.isCur && prevAt > 0) { const d = C.spent - prevAt; note += `<p class="sub" style="margin-top:8px">${d >= 0 ? 'Llevas ' + fmt(d) + ' más' : 'Llevas ' + fmt(-d) + ' menos'} que el ciclo anterior al día ${C.el}.</p>`; }
   $('#pace').innerHTML = note;
+  // Ingresos y balance: ingresos del ciclo menos el gasto total del ciclo.
+  const IN = incomeOf(ci), ing = IN.reduce((a, x) => a + x[1], 0), bal = ing - C.spent;
+  $('#balkpi').innerHTML = [['Ingresos', fmt(ing), 'var(--ok)'], ['Gastos', fmt(C.spent), ''], [bal >= 0 ? 'Te sobra' : 'Te falta', fmt(Math.abs(bal)), bal >= 0 ? 'var(--ok)' : 'var(--bad)']].map(([a, b, c]) => `<div class="kpi"><span>${a}</span><b${c ? ` style="color:${c}"` : ''}>${b}</b></div>`).join('');
+  const BT = {}; for (const [t, v] of IN) { const k = itype(t); BT[k] = (BT[k] || 0) + v; }
+  const bt = ITIPOS.filter(([id]) => BT[id]), bm = Math.max(1, ...Object.values(BT));
+  $('#inctypes').innerHTML = bt.length ? bt.map(([id, n, col]) => `<div class="brow wide"><span>${esc(n)}</span><span class="t"><i style="width:${BT[id] / bm * 100}%;background:${col}"></i></span><b>${fmt(BT[id])}</b></div>`).join('') : '<p class="muted">Sin ingresos en este ciclo. Llegan con la cartola de la cuenta, o agrégalos en Cuenta → Agregar ingreso.</p>';
   const cs = catsSorted(), mx = Math.max(1, ...Object.values(C.byCat));
   $('#strips').innerHTML = cs.length ? cs.map(c => {
     const v = C.byCat[c.id] || 0, l = +c.limit || 0, pp = l ? v / l : 0, w = l ? Math.min(100, pp * 100) : v / mx * 100;
@@ -381,7 +403,7 @@ function txRow(t, ci) {
     const c = cat(ac), b = [esc(c.name), t.card ? esc(cardName(t.card)) : '', '<span class="chip">Reembolso</span>', t.note ? esc(t.note) : ''].filter(Boolean);
     return `<button class="row" data-tx="${esc(t.id)}"><span class="ic" style="background:${esc(c.color)}">${esc((t.merchant || '?').replace(/[^A-Za-zÁÉÍÓÚÑ]/g, '').slice(0, 2).toUpperCase() || '$')}</span><span><span class="m">${esc(t.merchant)}</span><span class="s">${b.join(' · ')}</span></span><span class="a" style="color:var(--ok)">−${fmt(+t.amount)}</span></button>`;
   }
-  const inc = t.tipo == 'ingreso', c = inc ? { name: 'Ingreso', color: 'var(--ok)' } : cat(t.cat), n = ncuo(t), k = ci - c0(t) + 1;
+  const inc = t.tipo == 'ingreso', c = inc ? ITMAP.get(itype(t)) : cat(t.cat), n = ncuo(t), k = ci - c0(t) + 1;
   const bits = [esc(c.name)];
   if (t.card) bits.push(esc(cardName(t.card))); else if (t.by) bits.push(esc(t.by));
   if (n > 1) bits.push(`<span class="chip">${k >= 1 && k <= n ? 'Cuota ' + k + '/' + n : n + ' cuotas'}</span>`);
@@ -412,7 +434,8 @@ function renderMovs(ci) {
 
 /** Ingresos y egresos de la cuenta corriente en el ciclo. Los egresos ya están sumados en el gasto total del ciclo. */
 function renderCuenta(ci, C) {
-  const cta = visible().filter(t => t.src == 'cuenta');
+  // Movimientos de las cuentas y los ingresos anotados a mano.
+  const cta = visible().filter(t => t.src == 'cuenta' || t.tipo == 'ingreso');
   const A = cta.filter(t => base(t) == ci).sort((a, b) => b.date.localeCompare(a.date) || (+a.ord || 0) - (+b.ord || 0));
   const sum = f => A.filter(f).reduce((a, t) => a + (+t.amount || 0), 0);
   const ing = A.reduce((a, t) => a + incomeN(t, ci), 0), gas = A.reduce((a, t) => a + (t.tipo != 'ingreso' || compOf(ci).asCat.has(t.id) ? chargeN(t, ci) : 0), 0), exc = sum(t => t.tipo != 'ingreso' && t.ignore);
@@ -599,7 +622,13 @@ async function autoRead() {
 function fillCatSelect(sel, val) { sel.innerHTML = catsSorted().map(c => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join(''); if (val) sel.value = val; }
 function openTx(t, preset) {
   S.editTx = t || null;
-  $('#dtx-t').textContent = t ? (t.tipo == 'ingreso' ? 'Editar ingreso' : 'Editar movimiento') : 'Nuevo gasto';
+  const inc = t ? t.tipo == 'ingreso' : !!(preset && preset.tipo == 'ingreso');
+  S.newInc = !t && inc;
+  $('#dtx-t').textContent = t ? (inc ? 'Editar ingreso' : 'Editar movimiento') : inc ? 'Nuevo ingreso' : 'Nuevo gasto';
+  $('#tx-itype').innerHTML = ITIPOS.map(([id, n]) => `<option value="${id}">${esc(n)}</option>`).join('');
+  $('#tx-itype').value = t && inc ? itype(t) : 'i_otros';
+  $('#tx-merchant').closest('label').firstChild.textContent = inc ? 'De quién o por qué' : 'Comercio / descripción';
+  $('#tx-remember-t').textContent = inc ? 'Recordar este tipo para quien transfiere' : 'Recordar esta categoría para este comercio';
   fillCatSelect($('#tx-cat'), t ? t.cat : (preset && preset.cat) || '');
   $('#tx-fixed').innerHTML = '<option value="">Ninguno</option>' + [...S.fixed.values()].map(f => `<option value="${esc(f.id)}">${esc(f.name)}</option>`).join('');
   const v = Object.assign({ date: today(), merchant: '', amount: '', cuotas: 1, cuotaVal: '', fixedId: '', note: '', ignore: false }, t || {}, preset || {});
@@ -612,13 +641,13 @@ function openTx(t, preset) {
   const src = { ifttt: 'Importado desde la notificación de Santander', estado: 'Importado desde el estado de cuenta', manual: 'Ingresado a mano', pegado: 'Importado desde los movimientos copiados del banco', cuenta: 'Importado desde la cartola de la cuenta' };
   $('#tx-info').textContent = t ? [src[t.src] || '', t.time, t.card ? cardName(t.card) : '', t.by ? 'por ' + t.by : '', t.stmt ? 'cuadrado con el estado de cuenta' : ''].filter(Boolean).join(' · ') : '';
   if (!t && !preset) $('#tx-cat').value = guessCat('');
-  // Un ingreso no tiene categoría, cuotas ni gasto fijo: esos campos se esconden.
-  const inc = !!(t && t.tipo == 'ingreso');
-  [$('#tx-cat').closest('label'), $('#tx-cuotas').closest('.f2'), $('#tx-defer').closest('.f2'), $('#tx-remember').closest('label')].forEach(el => { if (el) el.style.display = inc ? 'none' : ''; });
+  // Un ingreso no tiene categoría, cuotas ni gasto fijo: esos campos se esconden y se muestra el tipo de ingreso.
+  [$('#tx-cat').closest('label'), $('#tx-cuotas').closest('.f2'), $('#tx-defer').closest('.f2')].forEach(el => { if (el) el.style.display = inc ? 'none' : ''; });
+  $('#tx-itype').closest('label').style.display = inc ? '' : 'none';
   if (inc) $('#tx-remember').checked = false;
   $('#dtx').showModal();
 }
-$('#tx-merchant').addEventListener('change', () => { if (!S.editTx && $('#tx-merchant').value) { $('#tx-cat').value = guessCat($('#tx-merchant').value); const f = matchFixed($('#tx-merchant').value); if (f) $('#tx-fixed').value = f; } });
+$('#tx-merchant').addEventListener('change', () => { if (!S.editTx && S.newInc && $('#tx-merchant').value) $('#tx-itype').value = guessInc($('#tx-merchant').value); if (!S.editTx && !S.newInc && $('#tx-merchant').value) { $('#tx-cat').value = guessCat($('#tx-merchant').value); const f = matchFixed($('#tx-merchant').value); if (f) $('#tx-fixed').value = f; } });
 $('#ftx').addEventListener('submit', e => {
   e.preventDefault();
   const t = S.editTx, n = Math.max(1, +$('#tx-cuotas').value | 0 || 1), defer = +$('#tx-defer').value || 0;
@@ -627,10 +656,20 @@ $('#ftx').addEventListener('submit', e => {
   const tmp = Object.assign({}, t || {}, d);
   d.defer = defer; d.ini = n > 1 ? mk(base(tmp) + defer) : '';
   const ops = [];
-  if (t && t.tipo == 'ingreso') { d.cat = t.cat || ''; d.cuotas = 1; d.cuotaVal = ''; d.fixedId = ''; }
+  const inc = t ? t.tipo == 'ingreso' : S.newInc;
+  if (inc) { d.tipo = 'ingreso'; d.cat = $('#tx-itype').value; d.cuotas = 1; d.cuotaVal = ''; d.fixedId = ''; d.defer = 0; d.ini = ''; }
   if (t && t.cat != d.cat) d.catManual = true; // la elección a mano manda sobre las reglas automáticas
   if (t) ops.push({ table: 'Movimientos', rows: [Object.assign({ id: t.id }, d)] });
   else ops.push({ table: 'Movimientos', rows: [Object.assign({ id: 'm' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), src: 'manual', by: LS.get('me', ''), created: Date.now() }, d)] });
+  if (inc) {
+    // Recordar el tipo para quien transfiere: se aplica también a sus otros ingresos.
+    if ($('#tx-remember').checked && d.merchant) {
+      ops.push({ table: 'Reglas', rows: [{ id: incKey(d.merchant), cat: d.cat, m: d.merchant }] });
+      const o = visible().filter(x => x.tipo == 'ingreso' && (!t || x.id != t.id) && ruleKey(x.merchant) == ruleKey(d.merchant) && itype(x) != d.cat);
+      if (o.length) { ops.push({ table: 'Movimientos', rows: o.map(x => ({ id: x.id, cat: d.cat })) }); toast(`También se cambiaron ${o.length} ingreso(s) de ${d.merchant}`); }
+    }
+    save(ops); $('#dtx').close(); return;
+  }
   // En comercios de mall no se recuerda el comercio: el mismo nombre se usa para locales distintos.
   if ($('#tx-remember').checked && d.merchant && !isMall(d.merchant) && (!t || t.cat != d.cat)) {
     const k = ruleKey(d.merchant);
@@ -790,7 +829,7 @@ function catCta(merchant, desc) {
 }
 function planCuenta(P) {
   const card = 'cta' + (P.cuenta || '0000').slice(-4), rows = [], seen = {}, used = new Set(), T = { ing: 0, gas: 0, exc: 0, nIng: 0, nGas: 0, nExc: 0 };
-  const manual = [...S.all.values()].filter(t => t.src == 'manual' && !t.card && t.date);
+  const manual = [...S.all.values()].filter(t => t.src == 'manual' && !t.card && t.date && !t.hidden);
   // Movimientos de tus otras cuentas: un traspaso sale de una y entra a la otra por el mismo monto (±3 días).
   const others = [...S.all.values()].filter(t => t.src == 'cuenta' && t.card != card && !t.hidden), upd = [];
   const cur = [...S.all.values()].filter(t => t.src == 'cuenta' && t.card == card);
@@ -817,10 +856,10 @@ function planCuenta(P) {
         if (!p.ignore) upd.push({ id: p.id, ignore: true, note });
       }
     }
-    if (!inc && !ignore) {
-      // Si ya se había anotado a mano (mismo monto, ±3 días), no se repite.
-      const t = manual.find(t => !used.has(t.id) && +t.amount === amount && Math.abs(dd(pd(t.date), pd(m.date))) <= 3);
-      if (t) { used.add(t.id); A.gas += amount; existentes++; continue; }
+    if (!ignore) {
+      // Si ya se había anotado a mano (mismo monto y sentido, ±3 días; un ingreso esperado, hasta 7 días), no se repite.
+      const t = manual.find(t => !used.has(t.id) && (t.tipo == 'ingreso') == inc && +t.amount === amount && Math.abs(dd(pd(t.date), pd(m.date))) <= (inc ? 7 : 3));
+      if (t) { used.add(t.id); A[inc ? 'ing' : 'gas'] += amount; existentes++; continue; }
     }
     rows.push({ id, src: 'cuenta', card, date: m.date, merchant, amount, tipo: inc ? 'ingreso' : 'gasto', cat: inc ? '' : catCta(merchant, m.desc), cuotas: 1,
       ignore, note, fixedId: inc || ignore ? '' : matchFixed(m.desc) || '', saldo: m.saldo ?? '', ord: m.ord, by: LS.get('me', ''), created: Date.now() });
@@ -907,7 +946,7 @@ $('#fimp').addEventListener('submit', e => {
 $('#copycsv').onclick = async () => {
   const ci = S.cyc, L = live().filter(t => charge(t, ci)).sort((a, b) => a.date.localeCompare(b.date));
   const q = v => '"' + String(v ?? '').replace(/"/g, '""') + '"';
-  const csv = ['Fecha;Comercio;Cargo del ciclo;Monto total;Categoría;Cuotas;Tarjeta;Nota', ...L.map(t => [t.date, t.merchant, Math.round(charge(t, ci)), t.amount, cat(t.cat).name, ncuo(t), cardName(t.card), t.note].map(q).join(';'))].join('\n');
+  const csv = ['Fecha;Comercio;Cargo del ciclo;Monto total;Categoría;Cuotas;Tarjeta;Nota', ...L.map(t => [t.date, t.merchant, Math.round(charge(t, ci)), t.amount, t.tipo == 'ingreso' ? ITMAP.get(itype(t)).name : cat(t.cat).name, ncuo(t), cardName(t.card), t.note].map(q).join(';'))].join('\n');
   try { await navigator.clipboard.writeText(csv); toast('CSV copiado: pégalo en Excel o Sheets'); } catch (e) { toast('No se pudo copiar'); }
 };
 
@@ -925,6 +964,7 @@ $('#q').addEventListener('input', e => { S.q = e.target.value; render(); });
 $('#fcat').addEventListener('change', e => { S.fcat = e.target.value; render(); });
 $('#addtx').onclick = $('#fab').onclick = () => openTx(null);
 $('#addcuo').onclick = () => openTx(null, { cuotas: 3, cat: 'compras' });
+$('#addinc').onclick = () => openTx(null, { tipo: 'ingreso' });
 $('#addcat').onclick = () => openCat(null);
 $('#addfix').onclick = () => openFix(null);
 document.addEventListener('click', async e => {

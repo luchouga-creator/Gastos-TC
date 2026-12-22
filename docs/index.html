@@ -57,6 +57,11 @@
    </div>
   </div>
   <div class="card">
+   <div class="head"><h2>Ingresos y balance del ciclo</h2><a href="#cuenta" class="sub">Ver en Cuenta</a></div>
+   <div class="kpis" id="balkpi"></div>
+   <p class="sub" style="margin:12px 0 6px">Ingresos por tipo</p><div class="bars" id="inctypes"></div>
+  </div>
+  <div class="card">
    <div class="head"><h2>Ritmo de gasto del ciclo</h2><span class="sub" id="burns"></span></div>
    <div id="burn" class="chart"></div>
   </div>
@@ -93,7 +98,7 @@
    <div class="card"><div class="head"><h2>Ingresos y gastos por ciclo</h2><span class="sub"><span style="color:var(--ok)">Verde: ingresos</span> · Negro: gasto total</span></div><div class="bars" id="ctahist"></div></div>
   </div>
   <div class="card">
-   <div class="head"><h2>Movimientos de la cuenta</h2><button class="btn" data-goimp="1">Subir cartola</button></div>
+   <div class="head"><h2>Movimientos de la cuenta</h2><span><button class="btn" data-goimp="1">Subir cartola</button> <button class="btn dark" id="addinc">+ Agregar ingreso</button></span></div>
    <p class="sub" style="margin-bottom:12px">Los gastos de la cuenta suman en las mismas categorías que las tarjetas. Los pagos de tarjetas y los traspasos entre tus cuentas no se cuentan, para no sumar dos veces. Toca uno para cambiarlo.</p>
    <div class="list" id="ctalist"></div>
   </div>
@@ -183,10 +188,11 @@
  <div class="f2"><label>Fecha<input class="f" id="tx-date" type="date" required></label><label>Monto total ($)<input class="f" id="tx-amount" type="number" step="1" required inputmode="numeric"></label></div>
  <label>Comercio / descripción<input class="f" id="tx-merchant" required></label>
  <label>Categoría<select class="f" id="tx-cat"></select></label>
+ <label>Tipo de ingreso<select class="f" id="tx-itype"></select></label>
  <div class="f2"><label>N° de cuotas<input class="f" id="tx-cuotas" type="number" min="1" max="60" value="1"></label><label>Valor cuota (si tiene interés)<input class="f" id="tx-cval" type="number" min="0" placeholder="Automático"></label></div>
  <div class="f2"><label>Primera cuota<select class="f" id="tx-defer"><option value="0">En el ciclo de la compra</option><option value="1">Ciclo siguiente</option><option value="2">En 2 ciclos</option><option value="3">En 3 ciclos</option></select></label><label>Gasto fijo asociado<select class="f" id="tx-fixed"></select></label></div>
  <label>Nota<input class="f" id="tx-note"></label>
- <label class="ck"><input type="checkbox" id="tx-remember">Recordar esta categoría para este comercio</label>
+ <label class="ck"><input type="checkbox" id="tx-remember"><span id="tx-remember-t">Recordar esta categoría para este comercio</span></label>
  <label class="ck"><input type="checkbox" id="tx-ignore">No contar este movimiento (reverso, duplicado…)</label>
  <p class="sub" id="tx-info"></p>
  <div class="acts"><button type="button" class="btn red sp" id="tx-del">Eliminar</button><button type="button" class="btn" data-close>Cancelar</button><button class="btn dark" type="submit">Guardar</button></div>
