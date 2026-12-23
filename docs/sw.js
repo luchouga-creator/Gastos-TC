@@ -1,6 +1,6 @@
 /* Service worker: guarda la app para que abra rápido y sin conexión.
    Los datos no pasan por aquí (van directo al servidor de Google). */
-const VERSION = 'gtc-v25';
+const VERSION = 'gtc-v26';
 const SHELL = ['./', './index.html', './css/app.css', './js/app.js', './js/statement.js', './manifest.webmanifest', './icons/icon-192.png',
   'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js', 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js'];
 

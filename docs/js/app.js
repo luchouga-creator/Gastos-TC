@@ -125,6 +125,16 @@ function dedupCuotas() {
     const keep = L.filter(t => hasta(t.stmt) == top), old = L.filter(t => hasta(t.stmt) != top);
     if (keep.length) old.forEach(t => hide.push({ id: t.id, hidden: true, ignore: true, note: 'Duplicado oculto' }));
   }
+  // La misma deuda con otro nombre y fecha: plan idéntico (tarjeta, total, cuota, plazo y mes de inicio), pero cada copia vino en un
+  // estado distinto. Dos compras iguales de verdad salen juntas en cada estado, así que esas no se tocan.
+  // La copia más nueva queda visible como "no contar"; si se desmarca a mano, la app lo respeta (la nota queda como señal).
+  const P = {}, dup = 'Misma deuda con otro nombre: ';
+  for (const t of live()) if (ncuo(t) > 1 && t.src == 'estado' && t.ini && hasta(t.stmt)) (P[[t.card, t.amount, ncuo(t), mi(t.ini), Math.round(+t.cuotaVal || 0)].join('|')] ||= []).push(t);
+  for (const L of Object.values(P)) {
+    if (L.length != 2) continue;
+    const [a, b] = L.sort((x, y) => x.date.localeCompare(y.date));
+    if (a.date != b.date && hasta(a.stmt) < hasta(b.stmt) && b.date < hasta(a.stmt) && !String(b.note || '').startsWith(dup)) hide.push({ id: b.id, ignore: true, note: dup + a.merchant });
+  }
   // Filas dañadas por un error anterior: un cargo del estado de cuenta al que se le pegaron los datos de una compra en cuotas.
   // Se ocultan y su estado de cuenta se vuelve a leer, lo que las repara con el monto correcto.
   const bad = live().filter(t => t.src == 'estado' && ncuo(t) > 1 && t.note == 'Cargo o abono del estado de cuenta');
@@ -588,7 +598,11 @@ function reconcile(id0, r, extra) {
     if (mv.cuotas) {
       const upd = { cuotas: mv.cuotas, cuotaVal: mv.valor, amount: mv.total, ini: mk(ci - (mv.cuota - 1)), stmt: id, cyc: '', defer: 0, card: mv.card };
       const ok = t => !used.has(t.id) && (ncuo(t) > 1 || !t.stmt) && sameCard(t, mv.card) && [mv.total, mv.origen].includes(+t.amount);
-      const t = mine0 || pick(ok, mv);
+      // El banco puede cambiarle el nombre y la fecha a una deuda entre un estado y otro ("AVANCE EFECTIVO" → "REG COMPRA"):
+      // si el plan es idéntico y ninguna otra línea de este estado corresponde a esa fila, es la misma.
+      const plan = t => ok(t) && t.stmt && !mine.has(t.stmt) && ncuo(t) == mv.cuotas && t.ini && mi(t.ini) == mi(upd.ini) && +t.amount === mv.total && Math.abs((+t.cuotaVal || 0) - mv.valor) <= 1 &&
+        !all.some(o => o !== mv && o.cuotas && o.total === mv.total && near(o.date, t.date));
+      const t = mine0 || pick(ok, mv) || pool.find(plan);
       if (t) { used.add(t.id); rows.push(Object.assign({ id: t.id }, upd)); if (t.id != sid) conc++; }
       else { rows.push(Object.assign({ id: sid, date: mv.date, merchant: mv.desc, card: mv.card, src: 'estado', cat: guessCat(mv.desc), created: Date.now() }, upd)); nuevas++; }
       cuo++;
@@ -644,7 +658,7 @@ function openTx(t, preset) {
   const ds2 = $('#tx-defer'); [...ds2.querySelectorAll('[data-x]')].forEach(o => o.remove());
   if (defer > 3) ds2.insertAdjacentHTML('beforeend', `<option data-x value="${defer}">En ${defer} ciclos</option>`);
   $('#tx-date').value = v.date; $('#tx-merchant').value = v.merchant; $('#tx-amount').value = v.amount; $('#tx-cuotas').value = v.cuotas || 1; $('#tx-cval').value = v.cuotaVal || '';
-  ds2.value = String(defer); $('#tx-fixed').value = v.fixedId || ''; $('#tx-note').value = v.note || ''; $('#tx-ignore').checked = !!v.ignore; $('#tx-remember').checked = !!t;
+  ds2.value = String(defer); S.defer0 = defer; $('#tx-fixed').value = v.fixedId || ''; $('#tx-note').value = v.note || ''; $('#tx-ignore').checked = !!v.ignore; $('#tx-remember').checked = !!t;
   $('#tx-del').style.display = t ? '' : 'none'; $('#tx-del').dataset.ask = ''; $('#tx-del').textContent = 'Eliminar';
   const src = { ifttt: 'Importado desde la notificación de Santander', estado: 'Importado desde el estado de cuenta', manual: 'Ingresado a mano', pegado: 'Importado desde los movimientos copiados del banco', cuenta: 'Importado desde la cartola de la cuenta' };
   $('#tx-info').textContent = t ? [t.av ? 'Importado desde la notificación de Santander' : src[t.src] || '', t.time, t.card ? cardName(t.card) : '', t.by ? 'por ' + t.by : '', t.stmt ? 'cuadrado con el estado de cuenta' : ''].filter(Boolean).join(' · ') : '';
@@ -665,7 +679,7 @@ $('#ftx').addEventListener('submit', e => {
   const d = { date: $('#tx-date').value, merchant: $('#tx-merchant').value.trim(), amount: Math.round(+$('#tx-amount').value || 0), cat: $('#tx-cat').value, cuotas: n,
     cuotaVal: Math.round(+$('#tx-cval').value || 0) || '', fixedId: $('#tx-fixed').value || '', note: $('#tx-note').value.trim(), ignore: $('#tx-ignore').checked, updated: Date.now() };
   const tmp = Object.assign({}, t || {}, d);
-  d.defer = defer; d.ini = n > 1 ? mk(base(tmp) + defer) : '';
+  d.defer = defer; d.ini = n > 1 ? (t && t.ini && ncuo(t) == n && t.date == d.date && defer == S.defer0 ? t.ini : mk(base(tmp) + defer)) : ''; // sin cambios en fecha, cuotas o inicio, vale el mes que fijó el banco
   const ops = [];
   const inc = t ? t.tipo == 'ingreso' : S.newInc;
   if (inc) { d.tipo = 'ingreso'; d.cat = $('#tx-itype').value; d.cuotas = 1; d.cuotaVal = ''; d.fixedId = ''; d.defer = 0; d.ini = ''; }
