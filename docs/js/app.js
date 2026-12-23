@@ -639,7 +639,7 @@ function openTx(t, preset) {
   ds2.value = String(defer); $('#tx-fixed').value = v.fixedId || ''; $('#tx-note').value = v.note || ''; $('#tx-ignore').checked = !!v.ignore; $('#tx-remember').checked = !!t;
   $('#tx-del').style.display = t ? '' : 'none'; $('#tx-del').dataset.ask = ''; $('#tx-del').textContent = 'Eliminar';
   const src = { ifttt: 'Importado desde la notificación de Santander', estado: 'Importado desde el estado de cuenta', manual: 'Ingresado a mano', pegado: 'Importado desde los movimientos copiados del banco', cuenta: 'Importado desde la cartola de la cuenta' };
-  $('#tx-info').textContent = t ? [src[t.src] || '', t.time, t.card ? cardName(t.card) : '', t.by ? 'por ' + t.by : '', t.stmt ? 'cuadrado con el estado de cuenta' : ''].filter(Boolean).join(' · ') : '';
+  $('#tx-info').textContent = t ? [t.av ? 'Importado desde la notificación de Santander' : src[t.src] || '', t.time, t.card ? cardName(t.card) : '', t.by ? 'por ' + t.by : '', t.stmt ? 'cuadrado con el estado de cuenta' : ''].filter(Boolean).join(' · ') : '';
   if (!t && !preset) $('#tx-cat').value = guessCat('');
   // Un ingreso no tiene categoría, cuotas ni gasto fijo: esos campos se esconden y se muestra el tipo de ingreso.
   [$('#tx-cat').closest('label'), $('#tx-cuotas').closest('.f2'), $('#tx-defer').closest('.f2')].forEach(el => { if (el) el.style.display = inc ? 'none' : ''; });
@@ -663,7 +663,7 @@ $('#ftx').addEventListener('submit', e => {
   else ops.push({ table: 'Movimientos', rows: [Object.assign({ id: 'm' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), src: 'manual', by: LS.get('me', ''), created: Date.now() }, d)] });
   if (inc) {
     // Recordar el tipo para quien transfiere: se aplica también a sus otros ingresos.
-    if ($('#tx-remember').checked && d.merchant) {
+    if ($('#tx-remember').checked && d.merchant && !generico(d.merchant)) {
       ops.push({ table: 'Reglas', rows: [{ id: incKey(d.merchant), cat: d.cat, m: d.merchant }] });
       const o = visible().filter(x => x.tipo == 'ingreso' && (!t || x.id != t.id) && ruleKey(x.merchant) == ruleKey(d.merchant) && itype(x) != d.cat);
       if (o.length) { ops.push({ table: 'Movimientos', rows: o.map(x => ({ id: x.id, cat: d.cat })) }); toast(`También se cambiaron ${o.length} ingreso(s) de ${d.merchant}`); }
@@ -671,7 +671,7 @@ $('#ftx').addEventListener('submit', e => {
     save(ops); $('#dtx').close(); return;
   }
   // En comercios de mall no se recuerda el comercio: el mismo nombre se usa para locales distintos.
-  if ($('#tx-remember').checked && d.merchant && !isMall(d.merchant) && (!t || t.cat != d.cat)) {
+  if ($('#tx-remember').checked && d.merchant && !isMall(d.merchant) && !generico(d.merchant) && (!t || t.cat != d.cat)) {
     const k = ruleKey(d.merchant);
     ops.push({ table: 'Reglas', rows: [{ id: k, cat: d.cat, m: d.merchant }] });
     if (t) { const o = visible().filter(x => x.id != t.id && ruleKey(x.merchant) == k && x.cat != d.cat); if (o.length) { ops.push({ table: 'Movimientos', rows: o.map(x => ({ id: x.id, cat: d.cat })) }); toast(`También se movieron ${o.length} compra(s) de ese comercio`); } }
@@ -828,6 +828,8 @@ function tercero(merchant, titular) {
   const N = norm(m[1]);
   return /[A-Z]{3}/.test(N) && !N.split(' ').includes(yo) && !/\b(BANCO|SCOTIA\w*|SANTANDER|INTERNET|OTROS?|CTA|CUENTA|FONDOS|PROPIAS?|TERCEROS)\b/.test(N);
 }
+/** Nombre provisorio de un aviso de transferencia (el banco no dice a quién): no sirve para recordar categorías. */
+const generico = m => /^Transferencia (enviada|recibida)$/i.test(m || '');
 function catCta(merchant, desc) {
   const r = S.rules.get(ruleKey(merchant)); if (r && S.cats.has(r.cat)) return r.cat;
   for (const [rx, id] of CTA_CAT) if (rx.test(desc) && S.cats.has(id)) return id;
@@ -840,6 +842,9 @@ function planCuenta(P) {
   const others = [...S.all.values()].filter(t => t.src == 'cuenta' && t.card != card && !t.hidden), upd = [];
   const cur = [...S.all.values()].filter(t => t.src == 'cuenta' && t.card == card);
   const titular = /^\S+(\s+\S+){2,}$/.test(P.titular || '') ? P.titular : S.cfg.titular || '';
+  // Avisos del teléfono: el banco puede fecharlos unos días después, y el débito pudo quedar en la otra cuenta Santander.
+  const stdrCta = /santander/i.test(P.banco || ctaBank(card)), avisos = [...S.all.values()].filter(t => t.av && t.src == 'cuenta' && (t.card == card || (stdrCta && /^debito/.test(t.av) && t.av != 'debito ok')));
+  const cfg = [], compl = [];
   let existentes = 0;
   // Totales de toda la cartola (también lo que ya estaba), para el resumen del estado.
   const A = { ing: 0, gas: 0, exc: 0 }, cnt = t => { A[t.ignore ? 'exc' : t.tipo == 'ingreso' ? 'ing' : 'gas'] += +t.amount || 0; };
@@ -850,8 +855,11 @@ function planCuenta(P) {
     const inc = !m.cargo, amount = m.cargo || m.abono, merchant = ctaName(m.desc, inc);
     // El mismo movimiento pudo venir en otro formato (Excel, .dat o la cartola en PDF): misma cuenta, monto y sentido, ±1 día.
     const same = t => !used.has(t.id) && (t.tipo == 'ingreso') == inc && +t.amount === amount;
-    const ex = cur.find(t => same(t) && t.date == m.date) || cur.find(t => same(t) && Math.abs(dd(pd(t.date), pd(m.date))) <= 1);
-    if (ex) { used.add(ex.id); cnt(ex); existentes++; continue; }
+    const ex = cur.find(t => same(t) && t.date == m.date) || cur.find(t => same(t) && Math.abs(dd(pd(t.date), pd(m.date))) <= 1) ||
+      avisos.find(t => { const n = Math.round((pd(m.date) - pd(t.date)) / 864e5); return same(t) && n >= 0 && n <= 4; });
+    const porCompletar = ex && ex.av && !/ok$/.test(ex.av);
+    if (ex && !porCompletar) { used.add(ex.id); cnt(ex); existentes++; continue; }
+    if (ex) used.add(ex.id);
     let ignore = false, note = '';
     if (CTA_PROPIA.test(m.desc) || ownName(merchant, titular)) { ignore = true; note = 'Traspaso entre tus cuentas'; }
     else if (!inc && CTA_TARJETA.test(m.desc)) { ignore = true; note = /DIVISAS/i.test(m.desc) ? 'Compra de dólares (pago de la tarjeta en dólares)' : 'Pago de tarjeta: sus compras ya están contadas'; }
@@ -861,6 +869,16 @@ function planCuenta(P) {
         used.add(p.id); ignore = true; note = 'Traspaso entre tus cuentas';
         if (!p.ignore) upd.push({ id: p.id, ignore: true, note });
       }
+    }
+    if (ex) {
+      // Venía de un aviso, que no dice a quién: se completa con los datos del banco, sin tocar lo que se cambió a mano.
+      const auto = /^Traspaso/.test(ex.note || ''), otro = tercero(merchant, titular), ig = ignore || (!!ex.ignore && !(auto && otro));
+      const u = { id: ex.id, card, av: ex.av.split(' ')[0] + ' ok', ignore: ig, note: ignore ? note : auto && !ig ? '' : ex.note || '', saldo: m.saldo ?? '', ord: m.ord };
+      if (generico(ex.merchant)) u.merchant = merchant;
+      if (!inc && !ex.catManual && (!ex.cat || ex.cat == 'otros')) u.cat = catCta(u.merchant || ex.merchant, m.desc);
+      if (!inc && !ig && !ex.fixedId) u.fixedId = matchFixed(m.desc) || '';
+      const deb = /^debito (\d{4})$/.exec(ex.av); if (deb && S.cfg['debito_' + deb[1]] != card) cfg.push({ id: 'debito_' + deb[1], value: card });
+      compl.push(u); cnt(Object.assign({}, ex, u)); existentes++; continue;
     }
     if (!ignore) {
       // Si ya se había anotado a mano (mismo monto y sentido, ±3 días; un ingreso esperado, hasta 7 días), no se repite.
@@ -874,11 +892,10 @@ function planCuenta(P) {
   const last = P.movs.filter(m => m.saldo != null).sort((a, b) => b.date.localeCompare(a.date) || a.ord - b.ord)[0];
   let prev = {}; try { prev = JSON.parse(S.cfg['saldo_' + card] || '{}'); } catch (e) {}
   const banco = P.banco || prev.banco || '', tipo = /vista/i.test(P.tipo || '') ? 'Cuenta vista' : prev.tipo || '';
-  const cfg = [];
   if (last && (!prev.fecha || prev.fecha < last.date || (prev.fecha == last.date && (prev.saldo != last.saldo || prev.banco != banco || (prev.tipo || '') != tipo)))) cfg.push({ id: 'saldo_' + card, value: JSON.stringify(Object.assign({ saldo: last.saldo, fecha: last.date, banco }, tipo ? { tipo } : {})) });
   else if (tipo && prev.tipo != tipo && prev.fecha) cfg.push({ id: 'saldo_' + card, value: JSON.stringify(Object.assign({}, prev, { tipo })) });
   if (titular && titular != S.cfg.titular) cfg.push({ id: 'titular', value: titular });
-  return Object.assign({ rows: rows.concat(upd), nuevos: rows, existentes, card, cfg: cfg.length ? cfg : null, banco, cambian: upd.length, all: A }, T);
+  return Object.assign({ rows: rows.concat(upd, compl), nuevos: rows, existentes, completan: compl.length, card, cfg: cfg.length ? cfg : null, banco, cambian: upd.length, all: A }, T);
 }
 /** Cartola de cuenta en PDF (subida o llegada por correo): agrega sus movimientos como la cartola en Excel y la deja como "leída". */
 function cartolaEstado(id, r, extra) {
@@ -904,6 +921,7 @@ function cuentaSummary(P, pre, extra) {
   $('#imp-sum').innerHTML = `${pre}leí <b>${P.movs.length}</b> movimientos del ${fds(d[0])} al ${fds(d[d.length - 1])}. ` +
     (I.nuevos.length ? `Se agregarán <b>${I.nuevos.length}</b>: ingresos ${fmt(I.ing)} (${I.nIng}), gastos ${fmt(I.gas)} (${I.nGas})` + (I.nExc ? ` y ${I.nExc} ${I.nExc == 1 ? 'pago de tarjeta o traspaso que no se cuenta' : 'pagos de tarjetas o traspasos que no se cuentan'} (${fmt(I.exc)})` : '') + '. ' : 'No hay movimientos nuevos. ') +
     (I.existentes ? `${I.existentes} ya estaban en la app. ` : '') +
+    (I.completan ? `${I.completan} venía${I.completan == 1 ? '' : 'n'} de avisos del teléfono y se completará${I.completan == 1 ? '' : 'n'} con los datos del banco. ` : '') +
     (I.cambian ? `En tu otra cuenta, ${I.cambian} movimiento${I.cambian == 1 ? '' : 's'} se marcará${I.cambian == 1 ? '' : 'n'} como traspaso entre tus cuentas.` : '') + (extra || '');
   $('#imp-go').disabled = !(I.rows.length || I.cfg);
 }

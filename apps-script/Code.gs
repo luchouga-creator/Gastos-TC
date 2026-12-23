@@ -261,8 +261,8 @@ function gastoFijo_(m, fijos) {
 const RX_COMPRA = /Transacci[oó]n por\s*(US\$|USD|\$)\s*([\d.,]+?)\.?\s+se realiz[oó] (?:una compra|un pago).*?Tarjeta de Cr[eé]dito[^*]*\*{4}(\d{4}) en (.+?)\s*,\s*el (\d{2})-(\d{2})-(\d{4}) a las (\d{2}:\d{2})/i;
 
 /** Lee la compra que describe un aviso de Santander. Devuelve null si el aviso no es de una compra con tarjeta de crédito. */
-function compraDeAviso_(texto, usd) {
-  const m = RX_COMPRA.exec(String(texto || '').replace(/\s+/g, ' '));
+function compraDeAviso_(texto, usd, rx) {
+  const m = (rx || RX_COMPRA).exec(String(texto || '').replace(/\s+/g, ' '));
   if (!m) return null;
   const esUsd = /US/.test(m[1]);
   const monto = esUsd ? Number(m[2].replace(/\./g, '').replace(',', '.')) : Number(m[2].replace(/[.,]/g, ''));
@@ -281,6 +281,74 @@ function yaEsta_(t, movs, claves) {
     movs.some(x => x.src === 'estado' && x.date === t.date && Number(x.amount) === t.amount && (x.card || '') === t.card);
 }
 
+/* Avisos de las cuentas: giros y compras con débito, y transferencias desde o hacia una cuenta propia. */
+const RX_COMPRA_DEB = new RegExp(RX_COMPRA.source.replace('Cr[eé]dito', 'D[eé]bito'), 'i');
+const RX_DEBITO = /El (\d{2})-(\d{2})-(\d{4})(?: a las)? (\d{2}:\d{2})(?::\d{2})? se realiz[oó] (?:una? )?(.+?) con (?:su|tu) Tarjeta de D[eé]bito (?:terminada en )?\**(\d{4})(?: en (.+?))? por \$\s*(\d[\d.]*)/i;
+const RX_TRANSF = /El (\d{2})-(\d{2})-(\d{4})(?: a las)? (\d{2}:\d{2})((?::\d{2})?) se realiz[oó] una Transferencia (desde|hacia) (?:tu|su) cuenta (\d{4,}) por (?:\$|USD|CLP)\s*(\d[\d.]*)/i;
+
+/** Lee un aviso de movimiento de cuenta. "av" lo marca como aviso: la cartola o lo pegado después le pone el nombre real. */
+function cuentaDeAviso_(texto, usd) {
+  texto = String(texto || '').replace(/\s+/g, ' ');
+  const pesos = v => Number(v.replace(/\D/g, ''));
+  let t = null, seg = '';
+  let m = RX_TRANSF.exec(texto);
+  if (m) {
+    const inc = /hacia/i.test(m[6]);
+    seg = m[5];
+    t = { date: `${m[3]}-${m[2]}-${m[1]}`, time: m[4], tipo: inc ? 'ingreso' : 'gasto', card: 'cta' + m[7].slice(-4), amount: pesos(m[8]), merchant: inc ? 'Transferencia recibida' : 'Transferencia enviada', av: 'transf' };
+  } else if ((m = RX_DEBITO.exec(texto))) {
+    const que = /giro/i.test(m[5]) ? 'Giro en Cajero Automatico' : (m[7] || m[5].replace(/^(compra|pago)( online)?( en)? /i, '')).trim();
+    t = { date: `${m[3]}-${m[2]}-${m[1]}`, time: m[4], tipo: 'gasto', card: '', amount: pesos(m[8]), merchant: que, av: 'debito ' + m[6] };
+  } else if ((m = compraDeAviso_(texto, usd, RX_COMPRA_DEB))) {
+    t = { date: m.date, time: m.time, tipo: 'gasto', card: '', amount: m.amount, merchant: m.merchant, av: 'debito ' + m.card };
+  }
+  if (!t || !t.amount) return null;
+  t.id = 'na' + (t.date + t.time + seg).replace(/\D/g, '') + '_' + t.amount + '_' + (t.card || t.av.slice(-4)) + (t.tipo === 'ingreso' ? 'i' : 'g');
+  return Object.assign(t, { src: 'cuenta', cuotas: 1, created: Date.now() });
+}
+
+/** Cuenta de una tarjeta de débito: la que confirmó la cartola o, si aún no se sabe, la cuenta corriente Santander. */
+function cuentaDebito_(num, cfg) {
+  const c = cfg.find(r => r.id === 'debito_' + num);
+  if (c && c.value) return c.value;
+  const s = cfg.filter(r => /^saldo_cta/.test(r.id)).find(r => { try { const v = JSON.parse(r.value); return /santander/i.test(v.banco || '') && !/vista/i.test(v.tipo || ''); } catch (e) { return false; } });
+  return s ? s.id.slice(6) : '';
+}
+
+/** Filas por guardar de los avisos de cuentas: omite lo que ya está y marca los traspasos entre cuentas propias. */
+function filasCuenta_(avisos, movs, cats, reglas, fijos) {
+  if (!avisos.length) return [];
+  const cfg = leer_('Config'), ids = new Set(movs.map(x => x.id)), usados = new Set(), filas = [];
+  const dias = (a, b) => Math.round((Date.parse(a) - Date.parse(b)) / 864e5);
+  const min = t => Date.parse(t.date + 'T' + t.time + ':00Z') / 6e4;
+  avisos.forEach(t => {
+    if (ids.has(t.id)) return;
+    ids.add(t.id);
+    if (!t.card) t.card = cuentaDebito_(t.av.slice(-4), cfg);
+    const igual = x => !usados.has(x.id) && Number(x.amount) === t.amount && (x.tipo === 'ingreso') === (t.tipo === 'ingreso');
+    // Ya vino en la cartola o pegado (el banco puede fecharlo hasta unos días después), o se anotó a mano.
+    const ya = movs.filter(x => x.date && igual(x) && (
+      (x.src === 'cuenta' && !x.av && (x.card === t.card || (/^debito/.test(t.av) && /giro|cajero/i.test(x.merchant || ''))) && dias(x.date, t.date) >= 0 && dias(x.date, t.date) <= 4) ||
+      (x.src === 'manual' && !x.card && !x.hidden && Math.abs(dias(x.date, t.date)) <= 3)))
+      .sort((a, b) => Math.abs(dias(a.date, t.date)) - Math.abs(dias(b.date, t.date)))[0];
+    if (ya) { usados.add(ya.id); return; }
+    t.cat = t.tipo === 'ingreso' ? '' : adivinarCategoria_(t.merchant, cats, reglas);
+    t.fixedId = t.tipo === 'ingreso' ? '' : gastoFijo_(t.merchant, fijos);
+    if (t.av === 'transf') {
+      // Sale de una cuenta y entra a otra propia por el mismo monto y al mismo tiempo: no es gasto ni ingreso.
+      const par = movs.concat(filas).find(x => x.av === 'transf' && x.time && !x.hidden && !usados.has(x.id) && !/^Traspaso/.test(x.note || '') && x.card !== t.card &&
+        (x.tipo === 'ingreso') !== (t.tipo === 'ingreso') && Number(x.amount) === t.amount && Math.abs(min(x) - min(t)) <= 3);
+      if (par) {
+        usados.add(par.id);
+        t.ignore = true; t.note = 'Traspaso entre tus cuentas';
+        filas.push({ id: par.id, ignore: true, note: t.note });
+      }
+    }
+    filas.push(t);
+  });
+  return filas;
+}
+
 /** Aviso enviado directo desde el teléfono (MacroDroid). */
 function recibirAviso_(clave, texto) {
   const props = PropertiesService.getScriptProperties();
@@ -297,12 +365,13 @@ function recibirAviso_(clave, texto) {
   }
 }
 
-/** Guarda las compras nuevas de una lista de avisos y anota el último resultado en Config (ultimoAviso). */
+/** Guarda las compras y movimientos de cuenta nuevos de una lista de avisos y anota el último resultado en Config (ultimoAviso). */
 function guardarAvisos_(textos) {
   const usd = Number(config_('usd')) || 950;
   const compras = textos.map(x => compraDeAviso_(x, usd)).filter(Boolean);
-  let res = 'recibido, pero no es una compra con tarjeta';
-  if (compras.length) {
+  const cuentas = textos.map(x => compraDeAviso_(x, usd) ? null : cuentaDeAviso_(x, usd)).filter(Boolean);
+  let res = 'recibido, pero no es un movimiento';
+  if (compras.length || cuentas.length) {
     const movs = leer_('Movimientos'), cats = leer_('Categorias'), reglas = leer_('Reglas'), fijos = leer_('Fijos');
     const claves = new Set(movs.map(claveCompra_)), nuevos = [];
     compras.forEach(t => {
@@ -313,8 +382,9 @@ function guardarAvisos_(textos) {
       t.fixedId = gastoFijo_(t.merchant, fijos);
       nuevos.push(t);
     });
-    guardar_('Movimientos', nuevos);
-    res = nuevos.length ? 'compra guardada' : 'la compra ya estaba';
+    const filas = filasCuenta_(cuentas, movs, cats, reglas, fijos);
+    guardar_('Movimientos', nuevos.concat(filas));
+    res = nuevos.length ? 'compra guardada' : filas.length ? 'movimiento de cuenta guardado' : cuentas.length ? 'el movimiento ya estaba' : 'la compra ya estaba';
   }
   setConfig_('ultimoAviso', Utilities.formatDate(new Date(), 'America/Santiago', 'dd-MM-yyyy HH:mm') + ' · ' + res);
   return res;
@@ -353,14 +423,15 @@ function sincronizar() {
     // 1) Compras notificadas por IFTTT
     const mids = new Set(movs.map(m => m.mid).filter(Boolean));
     const claves = new Set(movs.map(claveCompra_));
-    const nuevos = [];
+    const nuevos = [], cuentas = [];
     // Solo los avisos desde la última sincronización (con 3 días de margen): revisar 45 días en cada vuelta agota el cupo de Gmail.
     const desde = Math.floor(((Number(config_('lastSync')) || 0) - 3 * 864e5) / 1000);
     listarMensajes_('from:action@ifttt.com subject:"Santander CL" ' + (desde > 0 ? 'after:' + desde : 'newer_than:45d'), 600).forEach(id => {
       if (mids.has(id)) return;
       const msg = Gmail.Users.Messages.get('me', id, { format: 'minimal' });
       const t = compraDeAviso_(msg.snippet, usd);
-      if (!t || yaEsta_(t, movs, claves)) return;
+      if (!t) { const c = cuentaDeAviso_(msg.snippet, usd); if (c) cuentas.push(Object.assign(c, { mid: id })); return; }
+      if (yaEsta_(t, movs, claves)) return;
       t.id = 'g' + id;
       t.mid = id;
       claves.add(claveCompra_(t));
@@ -368,6 +439,7 @@ function sincronizar() {
       t.fixedId = gastoFijo_(t.merchant, fijos);
       nuevos.push(t);
     });
+    nuevos.push.apply(nuevos, filasCuenta_(cuentas, movs, cats, reglas, fijos));
     if (nuevos.length) guardar_('Movimientos', nuevos);
 
     // 2) Estados de cuenta (PDF adjuntos de cada banco)
@@ -464,7 +536,7 @@ function ciclos_(estados) {
 }
 
 function cargo_(t, i, C) {
-  if (t.ignore || t.hidden) return 0;
+  if (t.ignore || t.hidden || t.tipo === 'ingreso') return 0;
   const n = Math.max(1, Number(t.cuotas) || 1);
   const base = t.cyc ? mesIdx_(t.cyc) : C.cicloDe(t.date);
   if (n === 1) return base === i ? Number(t.amount) || 0 : 0;
