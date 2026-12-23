@@ -36,6 +36,10 @@ const S = { all: new Map(), cats: new Map(), fixed: new Map(), rules: new Map(),
   tried: new Set(), cyc: null, view: 'resumen', q: '', fcat: '', loaded: false, editTx: null, editCat: null, editFix: null, catColor: COLORS[0], busy: false, reading: '' };
 let API = LS.get('api', null);
 let OUT = LS.get('outbox', []);
+/* Solo lectura: el servidor rechaza cualquier cambio de esta clave; aquí además se esconden los botones de edición. */
+let RO = false;
+function setRO(v) { RO = !!v; LS.set('ro', RO); document.body.classList.toggle('ro', RO); if (RO && OUT.length) { OUT = []; LS.del('outbox'); } }
+setRO(LS.get('ro', false));
 const TBL = () => ({ Movimientos: S.all, Categorias: S.cats, Fijos: S.fixed, Reglas: S.rules, Estados: S.estados });
 
 function applyData(d) {
@@ -72,6 +76,7 @@ function localApply(op) {
 function save(ops) {
   ops = [].concat(ops).filter(o => o.del ? o.del.length : (o.rows || []).length);
   if (!ops.length) return;
+  if (RO) { toast('Este teléfono es de solo lectura'); return; }
   ops.forEach(localApply);
   OUT.push(...ops); LS.set('outbox', OUT);
   cacheNow(); buildCycles(); render(); flush();
@@ -96,9 +101,11 @@ async function load(quiet) {
   try {
     await flush();
     const j = await call('load');
+    setRO(j.solo);
     applyData(j.data); cacheNow();
     S.err = null;
     render();
+    if (RO) return;
     dedupCuotas();
     mallFix();
     autoRead();
@@ -295,7 +302,7 @@ function renderBanner() {
   if (OUT.length) h += `<div class="note warn">${OUT.length} cambio${OUT.length == 1 ? '' : 's'} pendiente${OUT.length == 1 ? '' : 's'} de enviar. Se enviarán apenas haya conexión.</div>`;
   if (S.reading) h += `<div class="note">${esc(S.reading)}</div>`;
   const pend = [...S.estados.values()].filter(e => e.estado == 'pendiente' && e.moneda != 'USD');
-  if (pend.length && !S.reading && !LS.get('pdfpass', '')) h += `<div class="note warn">Hay ${pend.length} estado${pend.length == 1 ? '' : 's'} de cuenta sin leer. Guarda la <b>clave de los PDF</b> en <a href="#ajustes">Ajustes</a> para que la app los lea.</div>`;
+  if (!RO && pend.length && !S.reading && !LS.get('pdfpass', '')) h += `<div class="note warn">Hay ${pend.length} estado${pend.length == 1 ? '' : 's'} de cuenta sin leer. Guarda la <b>clave de los PDF</b> en <a href="#ajustes">Ajustes</a> para que la app los lea.</div>`;
   if (S.loaded && !S.cats.size) h += `<div class="note warn">No hay categorías. Ejecuta la función <b>instalar</b> en el script de Google.</div>`;
   b.innerHTML = h;
 }
@@ -599,7 +606,7 @@ function reconcile(id0, r, extra) {
 }
 
 async function autoRead() {
-  if (S.reading || !LS.get('pdfpass', '')) return;
+  if (RO || S.reading || !LS.get('pdfpass', '')) return;
   // Cada estado de cuenta se intenta una sola vez por sesión: si falla, queda marcado y no se repite en bucle.
   // La cartola de la cuenta vista (Cuentamática) la dejaba de lado una versión anterior de la app: se vuelve a leer.
   const pend = [...S.estados.values()].filter(e => (e.estado == 'pendiente' || e.estado == 'omitido' || (e.estado == 'otra' && /cuentam/i.test(e.subject || '')) || (e.estado == 'error' && /atob|decoded|formato desconocido|formato esperado/i.test(e.nota || ''))) && e.msgId && !S.tried.has(e.id)).sort((a, b) => String(a.fecha).localeCompare(String(b.fecha)));
@@ -645,6 +652,9 @@ function openTx(t, preset) {
   [$('#tx-cat').closest('label'), $('#tx-cuotas').closest('.f2'), $('#tx-defer').closest('.f2')].forEach(el => { if (el) el.style.display = inc ? 'none' : ''; });
   $('#tx-itype').closest('label').style.display = inc ? '' : 'none';
   if (inc) $('#tx-remember').checked = false;
+  if (RO) $('#dtx-t').textContent = inc ? 'Detalle del ingreso' : 'Detalle del movimiento';
+  document.querySelectorAll('#ftx input, #ftx select').forEach(i => i.disabled = RO);
+  $('#ftx [data-close]').textContent = RO ? 'Cerrar' : 'Cancelar';
   $('#dtx').showModal();
 }
 $('#tx-merchant').addEventListener('change', () => { if (!S.editTx && S.newInc && $('#tx-merchant').value) $('#tx-itype').value = guessInc($('#tx-merchant').value); if (!S.editTx && !S.newInc && $('#tx-merchant').value) { $('#tx-cat').value = guessCat($('#tx-merchant').value); const f = matchFixed($('#tx-merchant').value); if (f) $('#tx-fixed').value = f; } });
@@ -750,14 +760,32 @@ $('#devform').addEventListener('submit', e => {
   [...S.estados.values()].filter(x => x.estado == 'clave').forEach(x => localApply({ table: 'Estados', rows: [{ id: x.id, estado: 'pendiente' }] }));
   autoRead();
 });
+const cfgLink = c => location.origin + location.pathname + '#cfg=' + encodeURIComponent(btoa(JSON.stringify(c)));
+const readCfg = h => JSON.parse(atob(decodeURIComponent(h)));
+$('#copyver').onclick = async () => {
+  const b = $('#copyver'); if (b.disabled) return;
+  b.disabled = true;
+  try {
+    if (!S.verk) { toast('Preparando el enlace…'); S.verk = (await call('verkey')).clave; }
+    // El navegador puede negarse a copiar si el servidor tardó: con el enlace ya listo, el segundo toque sí copia.
+    try { await navigator.clipboard.writeText(cfgLink({ u: API.u, k: S.verk, r: 1 })); toast('Enlace de solo lectura copiado'); }
+    catch (e) { toast('Enlace listo: toca el botón otra vez para copiarlo'); }
+  } catch (e) { toast(/desconocida/.test(e.message) ? 'Falta publicar la nueva versión de Code.gs en Apps Script' : e.message); }
+  finally { b.disabled = false; }
+};
 $('#copylink').onclick = async () => {
-  const link = location.origin + location.pathname + '#cfg=' + encodeURIComponent(btoa(JSON.stringify({ u: API.u, k: API.k })));
+  const link = cfgLink({ u: API.u, k: API.k });
   try { await navigator.clipboard.writeText(link); toast('Enlace copiado'); } catch (e) { toast('No se pudo copiar'); }
 };
-$('#logout').onclick = () => { if ($('#logout').dataset.ask != '1') { $('#logout').dataset.ask = '1'; $('#logout').textContent = '¿Seguro? Toca otra vez'; return; } ['api', 'cache', 'outbox'].forEach(k => LS.del(k)); location.hash = ''; location.reload(); };
+$('#logout').onclick = () => { if ($('#logout').dataset.ask != '1') { $('#logout').dataset.ask = '1'; $('#logout').textContent = '¿Seguro? Toca otra vez'; return; } ['api', 'cache', 'outbox', 'ro'].forEach(k => LS.del(k)); location.hash = ''; location.reload(); };
+// En iPhone la app instalada no comparte datos con Safari: basta pegar aquí el enlace completo que se recibió.
+$('#su-url').addEventListener('input', () => {
+  const m = /#cfg=([^\s&]+)/.exec($('#su-url').value); if (!m) return;
+  try { const c = readCfg(m[1]); if (c.u && c.k) { $('#su-url').value = c.u; $('#su-key').value = c.k; LS.set('ro', !!c.r); toast('Enlace reconocido: toca Conectar'); } } catch (e) { toast('El enlace de configuración no es válido'); }
+});
 $('#setupform').addEventListener('submit', e => {
   e.preventDefault();
-  API = { u: $('#su-url').value.trim(), k: $('#su-key').value.trim() }; LS.set('api', API);
+  API = { u: $('#su-url').value.trim(), k: $('#su-key').value.trim() }; LS.set('api', API); setRO(LS.get('ro', false));
   if ($('#su-name').value.trim()) LS.set('me', $('#su-name').value.trim());
   document.body.classList.remove('nosetup'); location.hash = 'resumen'; route(); load();
 });
@@ -978,6 +1006,7 @@ $('#copycsv').onclick = async () => {
 $('#syncbtn').onclick = async () => {
   const b = $('#syncbtn'); if (b.classList.contains('busy')) return;
   b.classList.add('busy');
+  if (RO) { await load(); if (!S.err) toast('Datos actualizados'); b.classList.remove('busy'); return; }
   try { const j = await call('sync'); const r = j.result || {}; await load(true); toast(r.compras || r.estados ? `${r.compras || 0} compra(s) y ${r.estados || 0} estado(s) de cuenta nuevos` : 'Todo al día'); }
   catch (e) { onErr(e); }
   finally { b.classList.remove('busy'); }
@@ -1031,7 +1060,7 @@ function show(v) {
 function route() {
   const h = location.hash.slice(1);
   if (h.startsWith('cfg=')) {
-    try { const c = JSON.parse(atob(decodeURIComponent(h.slice(4)))); if (c.u && c.k) { API = { u: c.u, k: c.k }; LS.set('api', API); toast('App conectada'); } } catch (e) { toast('El enlace de configuración no es válido'); }
+    try { const c = readCfg(h.slice(4)); if (c.r && API && !RO && c.u == API.u) toast('Este teléfono ya tiene acceso completo: no se cambió'); else if (c.u && c.k) { setRO(c.r); API = { u: c.u, k: c.k }; LS.set('api', API); toast('App conectada'); } } catch (e) { toast('El enlace de configuración no es válido'); }
     history.replaceState(null, '', location.pathname + '#resumen');
     load();
   }

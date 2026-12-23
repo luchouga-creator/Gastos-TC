@@ -76,6 +76,19 @@ function claveAvisos() {
   Logger.log('Copia estas 4 líneas en el cuerpo (Content Body) de MacroDroid:\n\naviso ' + props.getProperty('AVISO_KEY') + '\n{not_title}\n{notification}\n{not_text_big}');
 }
 
+/** Clave de solo lectura: permite ver los datos, pero no cambiar ni borrar nada. Se crea la primera vez que se pide. */
+function claveVer_() {
+  const props = PropertiesService.getScriptProperties();
+  if (!props.getProperty('VER_KEY')) props.setProperty('VER_KEY', Utilities.getUuid().replace(/-/g, ''));
+  return props.getProperty('VER_KEY');
+}
+
+/** Deja sin efecto los enlaces de solo lectura ya enviados (por ejemplo, si se pierde un teléfono). Después se copia uno nuevo en Ajustes. */
+function anularSoloLectura() {
+  PropertiesService.getScriptProperties().deleteProperty('VER_KEY');
+  Logger.log('Listo: los enlaces de solo lectura anteriores ya no funcionan.');
+}
+
 /* ======================= API web ======================= */
 
 function doGet() {
@@ -87,7 +100,13 @@ function doPost(e) {
   if (aviso) return json_(recibirAviso_(aviso[1], aviso[2]));
   let b;
   try { b = JSON.parse(e.postData.contents); } catch (x) { return json_({ ok: false, error: 'Solicitud inválida' }); }
-  const key = PropertiesService.getScriptProperties().getProperty('APP_KEY');
+  const props = PropertiesService.getScriptProperties();
+  const ver = props.getProperty('VER_KEY');
+  if (ver && b.key === ver) {
+    if (b.action !== 'load') return json_({ ok: false, error: 'Este acceso es de solo lectura', code: 'ro' });
+    try { return json_({ ok: true, solo: true, now: Date.now(), data: cargarTodo_() }); } catch (err) { return json_({ ok: false, error: String((err && err.message) || err) }); }
+  }
+  const key = props.getProperty('APP_KEY');
   if (!key || b.key !== key) return json_({ ok: false, error: 'Clave incorrecta', code: 'key' });
   try {
     switch (b.action) {
@@ -109,6 +128,8 @@ function doPost(e) {
         return json_({ ok: true });
       case 'sync':
         return json_({ ok: true, result: sincronizar() });
+      case 'verkey':
+        return json_({ ok: true, clave: claveVer_() });
       case 'pdf':
         return json_({ ok: true, data: pdfEstado_(b.id) });
       default:

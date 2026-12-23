@@ -127,3 +127,7 @@ textarea.f{min-height:70px;padding:10px 12px}
 .muted{color:var(--mut)}
 @media(max-width:600px){.brow{grid-template-columns:56px minmax(0,1fr) 84px}.ring{width:120px;height:120px}#syncbtn .lbl{display:none}#syncbtn{padding:0 12px}#syncbtn:not(.busy):before{content:"⟳";font-size:18px}}
 body.nosetup header nav,body.nosetup .cyc,body.nosetup #syncbtn,body.nosetup .fab{display:none}
+/* Solo lectura: sin botones de edición */
+.ro-only{display:none}
+.ro .ro-only{display:block}
+.ro .rw,.ro #importbtn,.ro #addtx,.ro #fab,.ro #addinc,.ro [data-goimp],.ro #addcuo,.ro label[for=pdfup],.ro [data-read],.ro [data-diag],.ro #addfix,.ro [data-pay],.ro [data-fix],.ro [data-ecat],.ro #addcat,.ro #tx-del,.ro #ftx [type=submit],.ro #ftx .ck:has(#tx-remember){display:none!important}

@@ -31,9 +31,9 @@
  <section class="view" id="v-setup">
   <div class="card setup">
    <h2>Conectar la app</h2>
-   <p class="sub">Pega la dirección del servidor (la aplicación web de Google Apps Script) y la clave de la app. Si alguien te compartió un enlace de configuración, ábrelo y esto se llena solo.</p>
+   <p class="sub">Pega la dirección del servidor (la aplicación web de Google Apps Script) y la clave de la app. Si alguien te compartió un enlace, pégalo completo en el primer campo y el resto se llena solo.</p>
    <form id="setupform">
-    <label>Dirección del servidor<input class="f" id="su-url" type="url" required placeholder="https://script.google.com/macros/s/…/exec" autocomplete="off"></label>
+    <label>Dirección del servidor o enlace recibido<input class="f" id="su-url" type="url" required placeholder="https://script.google.com/macros/s/…/exec" autocomplete="off"></label>
     <label>Clave de la app<input class="f" id="su-key" required autocomplete="off"></label>
     <label>Tu nombre<input class="f" id="su-name" placeholder="Ej: Luis" autocomplete="given-name"></label>
     <div class="acts"><button class="btn dark" type="submit">Conectar</button></div>
@@ -139,18 +139,19 @@
   <div class="g2">
    <div class="card">
     <h2 style="margin-bottom:12px">Este teléfono</h2>
-    <form id="devform" class="form">
+    <p class="sub ro-only">Este teléfono es de solo lectura: ve todos los datos, pero no puede cambiarlos.</p>
+    <form id="devform" class="form rw">
      <label>Tu nombre<input class="f" id="dv-name"></label>
      <label>Clave de los PDF de los bancos<input class="f" id="dv-pdfpass" type="password" autocomplete="off" placeholder="RUT sin guion ni dígito verificador"></label>
      <p class="sub">Si algún banco usa otra clave, escríbelas todas separadas por coma. La app prueba cada una.</p>
      <p class="sub">La clave de los PDF se guarda solo en este teléfono. No se envía al servidor ni a GitHub.</p>
      <div class="acts"><button class="btn dark" type="submit">Guardar</button></div>
     </form>
-    <h2 style="margin:20px 0 8px">Compartir</h2>
-    <p class="sub">Envía este enlace por un canal privado (WhatsApp directo, por ejemplo). Quien lo abra queda conectado a tus datos.</p>
-    <div class="acts" style="justify-content:flex-start"><button class="btn" id="copylink">Copiar enlace de configuración</button><button class="btn red" id="logout">Desconectar este teléfono</button></div>
+    <h2 class="rw" style="margin:20px 0 8px">Compartir</h2>
+    <p class="sub rw">Envía el enlace por un canal privado (WhatsApp directo, por ejemplo). Con el de <b>solo lectura</b> se ve todo sin poder cambiar nada; con el de <b>acceso completo</b> se puede editar y borrar igual que tú.</p>
+    <div class="acts" style="justify-content:flex-start;flex-wrap:wrap"><button class="btn dark rw" id="copyver">Copiar enlace de solo lectura</button><button class="btn rw" id="copylink">Copiar enlace de acceso completo</button><button class="btn red" id="logout">Desconectar este teléfono</button></div>
    </div>
-   <div class="card">
+   <div class="card rw">
     <h2 style="margin-bottom:12px">Tarjeta y alertas</h2>
     <form id="cfgform" class="form">
      <label>Día de facturación aproximado<select class="f" id="cfg-close"></select></label>
@@ -163,7 +164,7 @@
     <p class="sub" id="lastsync" style="margin-top:10px"></p>
    </div>
   </div>
-  <div class="card">
+  <div class="card rw">
    <div class="head"><h2>Pagos compensados</h2><button class="btn" id="addcomp" type="button">+ Agregar</button></div>
    <p class="sub" style="margin-bottom:12px">Gastos que otra persona te devuelve por transferencia (un crédito, un dividendo de un depto arrendado, un avance). En cada ciclo la transferencia se descuenta del gasto: solo cuenta tu parte, y si sobra, el resto queda como ingreso. Escribe una palabra o número que aparezca en el gasto (o elige una categoría completa, por ejemplo Farmacia para los reembolsos del seguro) y el nombre de quien transfiere.</p>
    <form id="compform" class="form"><div id="complist" class="form"></div><div class="acts"><button class="btn dark" type="submit">Guardar</button></div></form>
