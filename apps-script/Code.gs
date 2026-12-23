@@ -3,6 +3,7 @@
  *
  * Guarda los datos en esta Hoja de cálculo, lee de Gmail (solo lectura) las
  * notificaciones de compra que envía IFTTT y los estados de cuenta de Santander,
+ * recibe avisos de compra directo del teléfono (MacroDroid),
  * y envía alertas por correo cuando una categoría se acerca a su límite.
  *
  * Primera vez: ejecuta la función `instalar` desde el editor (botón ▶) y acepta
@@ -68,6 +69,13 @@ function verClave() {
   Logger.log('Clave de la app: ' + PropertiesService.getScriptProperties().getProperty('APP_KEY'));
 }
 
+/** Muestra lo que hay que pegar en MacroDroid. Esta clave solo sirve para enviar avisos: no permite leer ni borrar datos. */
+function claveAvisos() {
+  const props = PropertiesService.getScriptProperties();
+  if (!props.getProperty('AVISO_KEY')) props.setProperty('AVISO_KEY', Utilities.getUuid().replace(/-/g, ''));
+  Logger.log('Copia estas 4 líneas en el cuerpo (Content Body) de MacroDroid:\n\naviso ' + props.getProperty('AVISO_KEY') + '\n{not_title}\n{notification}\n{not_text_big}');
+}
+
 /* ======================= API web ======================= */
 
 function doGet() {
@@ -75,6 +83,8 @@ function doGet() {
 }
 
 function doPost(e) {
+  const aviso = /^aviso\s+(\S+)\s+([\s\S]*)$/.exec((e.postData && e.postData.contents) || '');
+  if (aviso) return json_(recibirAviso_(aviso[1], aviso[2]));
   let b;
   try { b = JSON.parse(e.postData.contents); } catch (x) { return json_({ ok: false, error: 'Solicitud inválida' }); }
   const key = PropertiesService.getScriptProperties().getProperty('APP_KEY');
@@ -250,6 +260,75 @@ function gastoFijo_(m, fijos) {
 
 const RX_COMPRA = /Transacci[oó]n por\s*(US\$|USD|\$)\s*([\d.,]+?)\.?\s+se realiz[oó] (?:una compra|un pago).*?Tarjeta de Cr[eé]dito[^*]*\*{4}(\d{4}) en (.+?)\s*,\s*el (\d{2})-(\d{2})-(\d{4}) a las (\d{2}:\d{2})/i;
 
+/** Lee la compra que describe un aviso de Santander. Devuelve null si el aviso no es de una compra con tarjeta de crédito. */
+function compraDeAviso_(texto, usd) {
+  const m = RX_COMPRA.exec(String(texto || '').replace(/\s+/g, ' '));
+  if (!m) return null;
+  const esUsd = /US/.test(m[1]);
+  const monto = esUsd ? Number(m[2].replace(/\./g, '').replace(',', '.')) : Number(m[2].replace(/[.,]/g, ''));
+  if (!monto) return null;
+  return {
+    src: 'ifttt', date: `${m[7]}-${m[6]}-${m[5]}`, time: m[8], card: m[3],
+    merchant: m[4].replace(/\s+/g, ' ').trim(), amount: esUsd ? Math.round(monto * usd) : monto,
+    usd: esUsd ? monto : '', cuotas: 1, created: Date.now()
+  };
+}
+const claveCompra_ = t => [t.date, t.time || '', t.amount, t.card || ''].join('|');
+
+/** ¿La compra ya está? Compara fecha, hora, monto y tarjeta; o sin hora si la trajo el estado de cuenta. */
+function yaEsta_(t, movs, claves) {
+  return claves.has(claveCompra_(t)) ||
+    movs.some(x => x.src === 'estado' && x.date === t.date && Number(x.amount) === t.amount && (x.card || '') === t.card);
+}
+
+/** Aviso enviado directo desde el teléfono (MacroDroid). */
+function recibirAviso_(clave, texto) {
+  const props = PropertiesService.getScriptProperties();
+  const key = props.getProperty('AVISO_KEY');
+  if (!key || clave !== key) return { ok: false, error: 'Clave incorrecta', code: 'key' };
+  texto = String(texto).slice(0, 2000);
+  if (/Ã/.test(texto)) { try { texto = decodeURIComponent(escape(texto)); } catch (x) { /* ya venía bien */ } }
+  try {
+    return { ok: true, result: conBloqueo_(() => guardarAvisos_([texto])) };
+  } catch (err) {
+    // Hoja ocupada: queda en espera y lo guarda la próxima sincronización.
+    props.setProperty('AV_' + Utilities.getUuid(), texto);
+    return { ok: true, result: 'en espera' };
+  }
+}
+
+/** Guarda las compras nuevas de una lista de avisos y anota el último resultado en Config (ultimoAviso). */
+function guardarAvisos_(textos) {
+  const usd = Number(config_('usd')) || 950;
+  const compras = textos.map(x => compraDeAviso_(x, usd)).filter(Boolean);
+  let res = 'recibido, pero no es una compra con tarjeta';
+  if (compras.length) {
+    const movs = leer_('Movimientos'), cats = leer_('Categorias'), reglas = leer_('Reglas'), fijos = leer_('Fijos');
+    const claves = new Set(movs.map(claveCompra_)), nuevos = [];
+    compras.forEach(t => {
+      if (yaEsta_(t, movs, claves)) return;
+      claves.add(claveCompra_(t));
+      t.id = 'n' + claveCompra_(t).replace(/[^0-9]/g, '');
+      t.cat = adivinarCategoria_(t.merchant, cats, reglas);
+      t.fixedId = gastoFijo_(t.merchant, fijos);
+      nuevos.push(t);
+    });
+    guardar_('Movimientos', nuevos);
+    res = nuevos.length ? 'compra guardada' : 'la compra ya estaba';
+  }
+  setConfig_('ultimoAviso', Utilities.formatDate(new Date(), 'America/Santiago', 'dd-MM-yyyy HH:mm') + ' · ' + res);
+  return res;
+}
+
+/** Guarda los avisos que quedaron en espera porque la hoja estaba ocupada. */
+function avisosEnEspera_() {
+  const props = PropertiesService.getScriptProperties();
+  const ks = props.getKeys().filter(k => k.indexOf('AV_') === 0);
+  if (!ks.length) return;
+  guardarAvisos_(ks.map(k => props.getProperty(k)));
+  ks.forEach(k => props.deleteProperty(k));
+}
+
 function listarMensajes_(q, max) {
   const ids = [];
   let token;
@@ -264,6 +343,7 @@ function listarMensajes_(q, max) {
 /** Trae compras nuevas (IFTTT) y estados de cuenta nuevos desde Gmail. Corre cada 15 minutos. */
 function sincronizar() {
   return conBloqueo_(() => {
+    avisosEnEspera_();
     const movs = leer_('Movimientos');
     const cats = leer_('Categorias');
     const reglas = leer_('Reglas');
@@ -272,28 +352,18 @@ function sincronizar() {
 
     // 1) Compras notificadas por IFTTT
     const mids = new Set(movs.map(m => m.mid).filter(Boolean));
-    const claves = new Set(movs.map(m => [m.date, m.time || '', m.amount, m.card || ''].join('|')));
+    const claves = new Set(movs.map(claveCompra_));
     const nuevos = [];
     // Solo los avisos desde la última sincronización (con 3 días de margen): revisar 45 días en cada vuelta agota el cupo de Gmail.
     const desde = Math.floor(((Number(config_('lastSync')) || 0) - 3 * 864e5) / 1000);
     listarMensajes_('from:action@ifttt.com subject:"Santander CL" ' + (desde > 0 ? 'after:' + desde : 'newer_than:45d'), 600).forEach(id => {
       if (mids.has(id)) return;
       const msg = Gmail.Users.Messages.get('me', id, { format: 'minimal' });
-      const m = RX_COMPRA.exec(msg.snippet || '');
-      if (!m) return;
-      const esUsd = /US/.test(m[1]);
-      let monto = esUsd ? Number(m[2].replace(/\./g, '').replace(',', '.')) : Number(m[2].replace(/[.,]/g, ''));
-      if (!monto) return;
-      const t = {
-        id: 'g' + id, mid: id, src: 'ifttt', date: `${m[7]}-${m[6]}-${m[5]}`, time: m[8], card: m[3],
-        merchant: m[4].replace(/\s+/g, ' ').trim(), amount: esUsd ? Math.round(monto * usd) : monto,
-        usd: esUsd ? monto : '', cuotas: 1, created: Date.now()
-      };
-      const clave = [t.date, t.time, t.amount, t.card].join('|');
-      if (claves.has(clave)) return;
-      // Si el estado de cuenta ya trajo esta compra (sin hora), no la repitas
-      if (movs.some(x => x.src === 'estado' && x.date === t.date && Number(x.amount) === t.amount && (x.card || '') === t.card)) return;
-      claves.add(clave);
+      const t = compraDeAviso_(msg.snippet, usd);
+      if (!t || yaEsta_(t, movs, claves)) return;
+      t.id = 'g' + id;
+      t.mid = id;
+      claves.add(claveCompra_(t));
       t.cat = adivinarCategoria_(t.merchant, cats, reglas);
       t.fixedId = gastoFijo_(t.merchant, fijos);
       nuevos.push(t);
