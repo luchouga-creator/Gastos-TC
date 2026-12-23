@@ -920,8 +920,8 @@ function previewImport() {
   if ($('#imp-file').value) $('#imp-file').value = '';
   const card = $('#imp-card').value;
   if (isCta(card)) return previewPasteCuenta(card);
-  // Si lo pegado tiene columnas de cargo y abono, es de una cuenta: hay que elegirla arriba.
-  if (/monto cargo\s*\t\s*monto abono/i.test($('#imp-text').value)) { S.imp = null; $('#imp-go').disabled = true; $('#imp-sum').textContent = 'Esto parece la lista de movimientos de una cuenta: elige la cuenta arriba, en "Tarjeta o cuenta".'; return; }
+  // Si lo pegado tiene columna de saldo, es de una cuenta: hay que elegirla arriba (las tarjetas traen cargo y abono, pero no saldo).
+  if (/monto cargo\s*\t\s*monto abono\s*\t\s*saldo/i.test($('#imp-text').value)) { S.imp = null; $('#imp-go').disabled = true; $('#imp-sum').textContent = 'Esto parece la lista de movimientos de una cuenta: elige la cuenta arriba, en "Tarjeta o cuenta".'; return; }
   const { movs, skip } = Statement.parsePaste($('#imp-text').value);
   S.imp = movs.length ? planImport(movs, $('#imp-card').value) : null;
   $('#imp-go').disabled = !(S.imp && S.imp.rows.length);
