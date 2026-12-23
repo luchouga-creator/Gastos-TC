@@ -279,7 +279,8 @@ function calc(ci) {
 /* ---------- render ---------- */
 function render() {
   if (!API) { show('setup'); return; }
-  if (S.cyc == null) S.cyc = cycleOf(today());
+  // Sigue al ciclo de hoy (los cierres reales llegan después de conectar) hasta que se elige otro con las flechas.
+  if (S.cyc == null || !S.cycSel) S.cyc = cycleOf(today());
   COMP.clear();
   const ci = S.cyc, C = calc(ci);
   $('#clabel').textContent = cycName(ci);
@@ -1011,8 +1012,8 @@ $('#syncbtn').onclick = async () => {
   catch (e) { onErr(e); }
   finally { b.classList.remove('busy'); }
 };
-$('#cprev').onclick = () => { S.cyc--; render(); };
-$('#cnext').onclick = () => { S.cyc++; render(); };
+$('#cprev').onclick = () => { S.cyc--; S.cycSel = true; render(); };
+$('#cnext').onclick = () => { S.cyc++; S.cycSel = true; render(); };
 $('#q').addEventListener('input', e => { S.q = e.target.value; render(); });
 $('#fcat').addEventListener('change', e => { S.fcat = e.target.value; render(); });
 $('#addtx').onclick = $('#fab').onclick = () => openTx(null);
