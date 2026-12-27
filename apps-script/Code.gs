@@ -146,7 +146,7 @@ function json_(o) {
 
 function conBloqueo_(fn) {
   const lock = LockService.getScriptLock();
-  lock.waitLock(25000);
+  try { lock.waitLock(25000); } catch (x) { throw new Error('La planilla está ocupada. Lo que falta se envía solo en un momento.'); }
   try { return fn(); } finally { lock.releaseLock(); }
 }
 
@@ -211,15 +211,19 @@ function guardar_(nombre, filas) {
   const n = sh.getLastRow();
   const datos = n > 1 ? sh.getRange(2, 1, n - 1, h.length).getValues() : [];
   const pos = new Map(datos.map((r, i) => [String(r[0]), i]));
-  const agregar = [];
+  const agregar = [], tocadas = new Set();
   filas.forEach(f => {
     if (!f.id) return;
     const i = pos.get(String(f.id));
-    const fila = i === undefined ? h.map(() => '') : datos[i];
+    const fila = i === undefined ? h.map(() => '') : i < datos.length ? datos[i] : agregar[i - datos.length];
+    if (i < datos.length) tocadas.add(i);
     h.forEach((k, j) => { if (k in f) fila[j] = codificar_(f[k]); });
     if (i === undefined) { pos.set(String(f.id), datos.length + agregar.length); agregar.push(fila); }
   });
-  if (datos.length) sh.getRange(2, 1, datos.length, h.length).setValues(datos);
+  // Solo se escriben las filas que cambiaron, agrupando las seguidas (si son muchos grupos, se escribe de una vez el tramo completo).
+  const tramos = [];
+  [...tocadas].sort((a, b) => a - b).forEach(i => { const u = tramos[tramos.length - 1]; if (u && i === u[1] + 1) u[1] = i; else tramos.push([i, i]); });
+  (tramos.length > 12 ? [[tramos[0][0], tramos[tramos.length - 1][1]]] : tramos).forEach(([a, b]) => sh.getRange(a + 2, 1, b - a + 1, h.length).setValues(datos.slice(a, b + 1)));
   if (agregar.length) sh.getRange(datos.length + 2, 1, agregar.length, h.length).setNumberFormat('@').setValues(agregar);
 }
 
@@ -409,7 +413,7 @@ function filasTransf_(movs, cats, reglas, fijos, q) {
   const min = t => Date.parse(t.date + 'T' + t.time + ':00Z') / 6e4;
   listarMensajes_('from:mensajeria@santander.cl subject:"Comprobante Transferencia de fondos" ' + q, 200).reverse().forEach(id => {
     if (mids.has(id)) return;
-    const msg = Gmail.Users.Messages.get('me', id, { format: 'full' });
+    const msg = correo_(id, 'full');
     const c = transfDeCorreo_(textoCorreo_(msg.payload));
     if (!c || !c.amount) return;
     const t = { id: 'nt' + id, mid: id, src: 'cuenta', av: 'transf', tipo: 'gasto', cuotas: 1, date: c.date, time: Utilities.formatDate(new Date(Number(msg.internalDate)), 'America/Santiago', 'HH:mm'),
@@ -489,7 +493,15 @@ function avisosEnEspera_() {
   ks.forEach(k => props.deleteProperty(k));
 }
 
+/** Lo que ya se pidió a Gmail en esta misma ejecución, para no pedirlo dos veces. */
+const MEMO_ = {};
+function correo_(id, format) {
+  const k = format + id;
+  return MEMO_[k] || (MEMO_[k] = Gmail.Users.Messages.get('me', id, { format: format }));
+}
+
 function listarMensajes_(q, max) {
+  if (MEMO_['q' + q]) return MEMO_['q' + q].slice();
   const ids = [];
   let token;
   do {
@@ -497,76 +509,92 @@ function listarMensajes_(q, max) {
     (r.messages || []).forEach(m => ids.push(m.id));
     token = r.nextPageToken;
   } while (token && ids.length < (max || 500));
-  return ids;
+  MEMO_['q' + q] = ids;
+  return ids.slice();
 }
 
 /** Trae compras nuevas (IFTTT) y estados de cuenta nuevos desde Gmail. Corre cada 15 minutos. */
 function sincronizar() {
-  return conBloqueo_(() => {
-    avisosEnEspera_();
-    const movs = leer_('Movimientos');
-    const cats = leer_('Categorias');
-    const reglas = leer_('Reglas');
-    const fijos = leer_('Fijos');
-    const usd = Number(config_('usd')) || 950;
+  const props = PropertiesService.getScriptProperties(), ahora = Date.now();
+  // Si ya hay una revisión en curso, no se empieza otra encima.
+  if (ahora - Number(props.getProperty('SYNC_EN') || 0) < 4 * 6e4) return { compras: 0, estados: 0, ocupado: true };
+  props.setProperty('SYNC_EN', String(ahora));
+  try {
+    revisar_(false); // lee el correo sin bloquear la planilla
+    return conBloqueo_(() => { avisosEnEspera_(); return revisar_(true); });
+  } finally { props.deleteProperty('SYNC_EN'); }
+}
 
-    // 1) Compras notificadas por IFTTT
-    const mids = new Set(movs.map(m => m.mid).filter(Boolean));
-    const claves = new Set(movs.map(claveCompra_));
-    const nuevos = [], cuentas = [];
-    // Solo los avisos desde la última sincronización (con 3 días de margen): revisar 45 días en cada vuelta agota el cupo de Gmail.
-    const desde = Math.floor(((Number(config_('lastSync')) || 0) - 3 * 864e5) / 1000);
-    const q = desde > 0 ? 'after:' + desde : 'newer_than:45d';
-    listarMensajes_('from:action@ifttt.com subject:"Santander CL" ' + q, 600).forEach(id => {
-      if (mids.has(id)) return;
-      const msg = Gmail.Users.Messages.get('me', id, { format: 'minimal' });
-      const t = compraDeAviso_(msg.snippet, usd);
-      if (!t) { const c = cuentaDeAviso_(msg.snippet, usd); if (c) cuentas.push(Object.assign(c, { mid: id })); return; }
-      if (yaEsta_(t, movs, claves)) return;
-      t.id = 'g' + id;
-      t.mid = id;
-      claves.add(claveCompra_(t));
-      t.cat = adivinarCategoria_(t.merchant, cats, reglas);
-      t.fixedId = gastoFijo_(t.merchant, fijos);
-      nuevos.push(t);
-    });
-    nuevos.push.apply(nuevos, filasCuenta_(cuentas, movs, cats, reglas, fijos));
-    if (nuevos.length) guardar_('Movimientos', nuevos);
-    // Transferencias a otras personas: el teléfono casi nunca las avisa, pero siempre llega el comprobante por correo.
-    const transf = filasTransf_(movs.concat(nuevos.filter(x => x.date)), cats, reglas, fijos, q);
-    if (transf.length) { guardar_('Movimientos', transf); nuevos.push.apply(nuevos, transf.filter(x => x.date)); }
+/** Revisa el correo y, si "escribir", guarda lo nuevo. Se llama dos veces: la primera deja leídos los correos y la segunda ya casi no demora. */
+function revisar_(escribir) {
+  const movs = leer_('Movimientos');
+  const cats = leer_('Categorias');
+  const reglas = leer_('Reglas');
+  const fijos = leer_('Fijos');
+  const usd = Number(config_('usd')) || 950;
 
-    // 2) Estados de cuenta (PDF adjuntos de cada banco)
-    const estados = leer_('Estados');
-    const vistos = new Set(estados.map(e => e.msgId));
-    const nuevosEst = [];
-    let abiertos = 0; // tope por vuelta: lo que quede se trae en la siguiente sincronización
-    BANCOS.forEach(b => {
-      // "reenvio": el mismo correo reenviado a mano desde otra cuenta (llega con otro remitente, se reconoce por el asunto).
-      // "asuntoQ": Gmail filtra por asunto antes de abrir cada correo (así no se abren una y otra vez los que no sirven).
-      listarMensajes_('{from:' + b.de + (b.reenvio ? ' subject:"' + b.reenvio + '"' : '') + '}' + (b.asuntoQ ? ' subject:(' + b.asuntoQ + ')' : '') + ' has:attachment filename:pdf newer_than:400d', 200).forEach(id => {
-        if (vistos.has(id) || abiertos >= 40) return;
-        abiertos++;
-        const msg = Gmail.Users.Messages.get('me', id, { format: 'full' });
-        const asunto = ((msg.payload.headers || []).find(h => h.name === 'Subject') || {}).value || '';
-        // El mismo remitente manda estados de tarjeta y cartolas: solo se marca visto el que corresponde a esta fuente.
-        if (b.asunto && !b.asunto.test(asunto)) return;
-        vistos.add(id);
-        const recibido = Utilities.formatDate(new Date(Number(msg.internalDate)), 'America/Santiago', 'yyyy-MM-dd');
-        partesPdf_(msg.payload).forEach((p, i) => {
-          nuevosEst.push({
-            id: 'e' + id + (i ? '_' + i : ''), msgId: id, filename: p.filename, subject: asunto, banco: b.id,
-            fecha: fechaArchivo_(p.filename) || recibido, moneda: /internacional/i.test(asunto) ? 'USD' : 'CLP', tipo: b.tipo || '',
-            estado: 'pendiente', updated: Date.now()
-          });
+  // 1) Compras notificadas por IFTTT
+  const mids = new Set(movs.map(m => m.mid).filter(Boolean));
+  const claves = new Set(movs.map(claveCompra_));
+  const nuevos = [], cuentas = [];
+  // Solo los avisos desde la última sincronización (con 3 días de margen): revisar 45 días en cada vuelta agota el cupo de Gmail.
+  const props = PropertiesService.getScriptProperties();
+  const desde = Math.floor(((Number(config_('lastSync')) || 0) - 3 * 864e5) / 1000);
+  const q = desde > 0 ? 'after:' + desde : 'newer_than:45d';
+  listarMensajes_('from:action@ifttt.com subject:"Santander CL" ' + q, 600).forEach(id => {
+    if (mids.has(id)) return;
+    const msg = correo_(id, 'minimal');
+    const t = compraDeAviso_(msg.snippet, usd);
+    if (!t) { const c = cuentaDeAviso_(msg.snippet, usd); if (c) cuentas.push(Object.assign(c, { mid: id })); return; }
+    if (yaEsta_(t, movs, claves)) return;
+    t.id = 'g' + id;
+    t.mid = id;
+    claves.add(claveCompra_(t));
+    t.cat = adivinarCategoria_(t.merchant, cats, reglas);
+    t.fixedId = gastoFijo_(t.merchant, fijos);
+    nuevos.push(t);
+  });
+  nuevos.push.apply(nuevos, filasCuenta_(cuentas, movs, cats, reglas, fijos));
+  if (escribir && nuevos.length) guardar_('Movimientos', nuevos);
+  // Transferencias a otras personas: el teléfono casi nunca las avisa, pero siempre llega el comprobante por correo.
+  const transf = filasTransf_(movs.concat(nuevos.filter(x => x.date)), cats, reglas, fijos, q);
+  if (escribir && transf.length) { guardar_('Movimientos', transf); nuevos.push.apply(nuevos, transf.filter(x => x.date)); }
+
+  // 2) Estados de cuenta (PDF adjuntos de cada banco)
+  const estados = leer_('Estados');
+  const vistos = new Set(estados.map(e => e.msgId));
+  const nuevosEst = [];
+  // Correos ya abiertos que no sirven (otro asunto o sin PDF): se anotan para no abrirlos en cada vuelta.
+  const descartados = new Set(String(props.getProperty('DESCARTADOS') || '').split(',').filter(Boolean)), nDesc = descartados.size;
+  let abiertos = 0; // tope por vuelta: lo que quede se trae en la siguiente sincronización
+  BANCOS.forEach((b, nb) => {
+    // "reenvio": el mismo correo reenviado a mano desde otra cuenta (llega con otro remitente, se reconoce por el asunto).
+    // "asuntoQ": Gmail filtra por asunto antes de abrir cada correo (así no se abren una y otra vez los que no sirven).
+    listarMensajes_('{from:' + b.de + (b.reenvio ? ' subject:"' + b.reenvio + '"' : '') + '}' + (b.asuntoQ ? ' subject:(' + b.asuntoQ + ')' : '') + ' has:attachment filename:pdf newer_than:400d', 200).forEach(id => {
+      if (vistos.has(id) || descartados.has(nb + id) || abiertos >= 40) return;
+      abiertos++;
+      const msg = correo_(id, 'full');
+      const asunto = ((msg.payload.headers || []).find(h => h.name === 'Subject') || {}).value || '';
+      // El mismo remitente manda estados de tarjeta y cartolas: solo se marca visto el que corresponde a esta fuente.
+      if (b.asunto && !b.asunto.test(asunto)) { descartados.add(nb + id); return; }
+      vistos.add(id);
+      const recibido = Utilities.formatDate(new Date(Number(msg.internalDate)), 'America/Santiago', 'yyyy-MM-dd');
+      if (!partesPdf_(msg.payload).length) descartados.add(nb + id);
+      partesPdf_(msg.payload).forEach((p, i) => {
+        nuevosEst.push({
+          id: 'e' + id + (i ? '_' + i : ''), msgId: id, filename: p.filename, subject: asunto, banco: b.id,
+          fecha: fechaArchivo_(p.filename) || recibido, moneda: /internacional/i.test(asunto) ? 'USD' : 'CLP', tipo: b.tipo || '',
+          estado: 'pendiente', updated: Date.now()
         });
       });
     });
-    if (nuevosEst.length) guardar_('Estados', nuevosEst);
-
-    setConfig_('lastSync', String(Date.now()));
-    return { compras: nuevos.length, estados: nuevosEst.length };
   });
+  if (escribir) {
+    if (nuevosEst.length) guardar_('Estados', nuevosEst);
+    if (descartados.size > nDesc) props.setProperty('DESCARTADOS', [...descartados].slice(-400).join(','));
+    setConfig_('lastSync', String(Date.now()));
+  }
+  return { compras: nuevos.length, estados: nuevosEst.length };
 }
 
 /** Bancos cuyos estados de cuenta llegan por correo con el PDF adjunto. */
