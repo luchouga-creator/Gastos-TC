@@ -350,6 +350,7 @@ function filasCuenta_(avisos, movs, cats, reglas, fijos) {
     // Ya vino en la cartola o pegado (el banco puede fecharlo hasta unos días después), o se anotó a mano.
     const ya = movs.filter(x => x.date && igual(x) && (
       (x.src === 'cuenta' && !x.av && (x.card === t.card || (/^debito/.test(t.av) && /giro|cajero/i.test(x.merchant || ''))) && dias(x.date, t.date) >= 0 && dias(x.date, t.date) <= 4) ||
+      (x.av === 'transf' && x.mid && x.time && x.card === t.card && Math.abs(min(x) - min(t)) <= 15) ||
       (x.src === 'manual' && !x.card && !x.hidden && Math.abs(dias(x.date, t.date)) <= 3)))
       .sort((a, b) => Math.abs(dias(a.date, t.date)) - Math.abs(dias(b.date, t.date)))[0];
     if (ya) { usados.add(ya.id); return; }
@@ -365,6 +366,74 @@ function filasCuenta_(avisos, movs, cats, reglas, fijos) {
         filas.push({ id: par.id, ignore: true, note: t.note });
       }
     }
+    filas.push(t);
+  });
+  return filas;
+}
+
+/** Texto de un correo, sin etiquetas. El servicio avanzado entrega el cuerpo como bytes (o en base64, según la versión). */
+function textoCorreo_(payload) {
+  const partes = [];
+  (function walk(p) {
+    if (!p) return;
+    if (/^text\/(html|plain)/i.test(p.mimeType || '') && p.body && p.body.data) partes.push(p);
+    (p.parts || []).forEach(walk);
+  })(payload);
+  const p = partes.find(x => /html/i.test(x.mimeType)) || partes[0];
+  if (!p) return '';
+  const d = p.body.data, blob = Utilities.newBlob(typeof d === 'string' ? Utilities.base64DecodeWebSafe(d) : d);
+  let t = blob.getDataAsString('UTF-8');
+  if (t.indexOf('\uFFFD') >= 0) t = blob.getDataAsString('ISO-8859-1');
+  return t.replace(/<!--[\s\S]*?-->|<(script|style|head)\b[\s\S]*?<\/\1>/gi, ' ').replace(/<[^>]+>/g, ' ').replace(/&nbsp;|&#160;/gi, ' ').replace(/&amp;/gi, '&')
+    .replace(/&([aeioun])(?:acute|tilde);/gi, (m, c) => (/tilde/i.test(m) ? { n: 'ñ', N: 'Ñ' } : { a: 'á', e: 'é', i: 'í', o: 'ó', u: 'ú', A: 'Á', E: 'É', I: 'Í', O: 'Ó', U: 'Ú' })[c] || c).replace(/\s+/g, ' ').trim();
+}
+
+/** Lee el comprobante que Santander manda por correo en cada transferencia a otra persona: trae el nombre y el comentario. */
+function transfDeCorreo_(texto) {
+  const f = /realizada el (\d{2})\/(\d{2})\/(\d{4})/i.exec(texto), monto = /Monto transferido\s*\$\s*([\d.]+)/i.exec(texto);
+  const corte = texto.search(/Datos de destino/i);
+  if (!f || !monto || corte < 0) return null;
+  const org = texto.slice(texto.search(/Datos de origen/i), corte), des = texto.slice(corte);
+  const cta = /de cuenta\s*:?\s*(\d[\d-]{6,})/i.exec(org), nom = /Nombre\s*:?\s*(.+?)\s*RUT\b/i.exec(des);
+  if (!cta || !nom) return null;
+  const rut = s => { const m = /RUT\s*:?\s*([\d.]+-[\dkK])/i.exec(s); return m ? m[1].replace(/\./g, '').toUpperCase() : ''; };
+  const com = /Comentario\s*:?\s*(.*?)\s*$/i.exec(org);
+  return { date: `${f[3]}-${f[2]}-${f[1]}`, amount: Number(monto[1].replace(/\D/g, '')), card: 'cta' + cta[1].replace(/\D/g, '').slice(-4),
+    merchant: 'Transferencia a ' + nom[1].slice(0, 80), comentario: com ? com[1].slice(0, 120) : '', propia: !!rut(org) && rut(org) === rut(des) };
+}
+
+/** Transferencias enviadas, desde los comprobantes del correo. Si el movimiento ya está (aviso, cartola o pegado), no se repite. */
+function filasTransf_(movs, cats, reglas, fijos, q) {
+  const mids = new Set(movs.map(m => m.mid).filter(Boolean)), usados = new Set(), filas = [];
+  const dias = (a, b) => Math.round((Date.parse(a) - Date.parse(b)) / 864e5);
+  const min = t => Date.parse(t.date + 'T' + t.time + ':00Z') / 6e4;
+  listarMensajes_('from:mensajeria@santander.cl subject:"Comprobante Transferencia de fondos" ' + q, 200).reverse().forEach(id => {
+    if (mids.has(id)) return;
+    const msg = Gmail.Users.Messages.get('me', id, { format: 'full' });
+    const c = transfDeCorreo_(textoCorreo_(msg.payload));
+    if (!c || !c.amount) return;
+    const t = { id: 'nt' + id, mid: id, src: 'cuenta', av: 'transf', tipo: 'gasto', cuotas: 1, date: c.date, time: Utilities.formatDate(new Date(Number(msg.internalDate)), 'America/Santiago', 'HH:mm'),
+      card: c.card, amount: c.amount, merchant: c.merchant, note: c.propia ? 'Traspaso entre tus cuentas' : c.comentario, created: Date.now() };
+    if (c.propia) t.ignore = true;
+    t.cat = adivinarCategoria_(t.merchant, cats, reglas);
+    if (t.cat === 'otros' && c.comentario) t.cat = adivinarCategoria_(c.comentario, cats, []);
+    t.fixedId = c.propia ? '' : gastoFijo_(t.merchant + ' ' + c.comentario, fijos);
+    const igual = movs.filter(x => x.date && !x.mid && !usados.has(x.id) && Number(x.amount) === t.amount && x.tipo !== 'ingreso');
+    // El aviso del teléfono de esta misma transferencia no trae el nombre: se completa.
+    const aviso = igual.find(x => x.av === 'transf' && x.time && x.card === t.card && Math.abs(min(x) - min(t)) <= 15);
+    if (aviso) {
+      usados.add(aviso.id);
+      const u = { id: aviso.id, mid: id };
+      if (/^Transferencia enviada$/i.test(aviso.merchant || '')) u.merchant = t.merchant;
+      if (!aviso.note && t.note) u.note = t.note;
+      if (c.propia) u.ignore = true;
+      if (!aviso.catManual && (!aviso.cat || aviso.cat === 'otros')) u.cat = t.cat;
+      filas.push(u);
+      return;
+    }
+    const ya = igual.filter(x => (x.src === 'cuenta' && x.card === t.card && (!x.av || / ok$/.test(x.av)) && dias(x.date, t.date) >= 0 && dias(x.date, t.date) <= 4) ||
+      (x.src === 'manual' && !x.card && !x.hidden && Math.abs(dias(x.date, t.date)) <= 3)).sort((a, b) => Math.abs(dias(a.date, t.date)) - Math.abs(dias(b.date, t.date)))[0];
+    if (ya) { usados.add(ya.id); filas.push({ id: ya.id, mid: id }); return; }
     filas.push(t);
   });
   return filas;
@@ -447,7 +516,8 @@ function sincronizar() {
     const nuevos = [], cuentas = [];
     // Solo los avisos desde la última sincronización (con 3 días de margen): revisar 45 días en cada vuelta agota el cupo de Gmail.
     const desde = Math.floor(((Number(config_('lastSync')) || 0) - 3 * 864e5) / 1000);
-    listarMensajes_('from:action@ifttt.com subject:"Santander CL" ' + (desde > 0 ? 'after:' + desde : 'newer_than:45d'), 600).forEach(id => {
+    const q = desde > 0 ? 'after:' + desde : 'newer_than:45d';
+    listarMensajes_('from:action@ifttt.com subject:"Santander CL" ' + q, 600).forEach(id => {
       if (mids.has(id)) return;
       const msg = Gmail.Users.Messages.get('me', id, { format: 'minimal' });
       const t = compraDeAviso_(msg.snippet, usd);
@@ -462,6 +532,9 @@ function sincronizar() {
     });
     nuevos.push.apply(nuevos, filasCuenta_(cuentas, movs, cats, reglas, fijos));
     if (nuevos.length) guardar_('Movimientos', nuevos);
+    // Transferencias a otras personas: el teléfono casi nunca las avisa, pero siempre llega el comprobante por correo.
+    const transf = filasTransf_(movs.concat(nuevos.filter(x => x.date)), cats, reglas, fijos, q);
+    if (transf.length) { guardar_('Movimientos', transf); nuevos.push.apply(nuevos, transf.filter(x => x.date)); }
 
     // 2) Estados de cuenta (PDF adjuntos de cada banco)
     const estados = leer_('Estados');
