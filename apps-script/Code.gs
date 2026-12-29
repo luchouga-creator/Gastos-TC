@@ -745,10 +745,14 @@ function alertas() {
   });
   const enviados = JSON.parse(config_('alertasEnviadas') || '{}');
   const avisos = [];
+  // Lo que se movió de una categoría a otra en este ciclo (botón "Mover disponible" de la app).
+  const conLim = id => d.Categorias.some(c => c.id === id && Number(c.limit) > 0);
+  let mov = [];
+  try { mov = JSON.parse(config_('mover_' + Math.floor(i / 12) + '-' + pad_(i % 12 + 1)) || '[]').filter(x => conLim(x.a) && conLim(x.b) && Number(x.m) > 0); } catch (e) { /* nada movido */ }
   d.Categorias.forEach(c => {
-    const lim = Number(c.limit) || 0;
-    if (!lim) return;
-    const v = gasto[c.id] || 0, p = v / lim;
+    if (!(Number(c.limit) > 0)) return;
+    const lim = mov.reduce((s, x) => s + (x.b === c.id ? Number(x.m) : 0) - (x.a === c.id ? Number(x.m) : 0), Number(c.limit));
+    const v = gasto[c.id] || 0, p = v > 0 ? v / Math.max(1, lim) : 0;
     const nivel = p > 1 ? 100 : p >= 0.8 ? 80 : 0;
     const k = i + '|' + c.id;
     if (nivel && (enviados[k] || 0) < nivel) {

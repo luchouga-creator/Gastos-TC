@@ -266,6 +266,20 @@ const itype = t => ITMAP.has(t.cat) ? t.cat : guessInc(t.merchant);
 /** Ingresos del ciclo (todas las cuentas y los anotados a mano), ya sin lo que compensa gastos. */
 const incomeOf = ci => visible().filter(t => t.tipo == 'ingreso' && base(t) == ci).map(t => [t, incomeN(t, ci)]).filter(x => x[1] > 0);
 
+/* ---------- mover disponible ----------
+   Dentro de un ciclo se puede pasar parte del límite de una categoría a otra. El total no cambia y los límites de
+   siempre tampoco: cada ciclo guarda sus propios movimientos en Config (mover_AAAA-MM), como { a: de, b: a, m: monto }. */
+const movKey = ci => 'mover_' + mk(ci);
+const conLim = id => +(S.cats.get(id) || {}).limit > 0;
+const movidos = ci => { try { const L = JSON.parse(S.cfg[movKey(ci)] || '[]'); return Array.isArray(L) ? L.filter(x => x && conLim(x.a) && conLim(x.b) && +x.m > 0) : []; } catch (e) { return []; } };
+/** Límite de una categoría en el ciclo, con lo que se movió. */
+const limOf = (id, ci) => conLim(id) ? movidos(ci).reduce((s, x) => s + (x.b == id ? +x.m : 0) - (x.a == id ? +x.m : 0), +S.cats.get(id).limit) : 0;
+/** Lo que se puede sacar de una categoría: lo que queda, menos sus gastos fijos que aún no se pagan. */
+function paraMover(id, ci, C) {
+  const pend = C.pending.filter(f => f.cat == id).reduce((a, f) => a + (+f.amount || 0), 0);
+  return { pend, max: Math.max(0, Math.floor(limOf(id, ci) - (C.byCat[id] || 0) - pend)) };
+}
+
 /* ---------- cálculo de un ciclo ---------- */
 function calc(ci) {
   const R = cycRange(ci), tx = live();
@@ -363,10 +377,13 @@ function renderResumen(ci, C) {
   $('#inctypes').innerHTML = bt.length ? bt.map(([id, n, col]) => `<div class="brow wide"><span>${esc(n)}</span><span class="t"><i style="width:${BT[id] / bm * 100}%;background:${col}"></i></span><b>${fmt(BT[id])}</b></div>`).join('') : '<p class="muted">Sin ingresos en este ciclo. Llegan con la cartola de la cuenta, o agrégalos en Cuenta → Agregar ingreso.</p>';
   const cs = catsSorted(), mx = Math.max(1, ...Object.values(C.byCat));
   $('#strips').innerHTML = cs.length ? cs.map(c => {
-    const v = C.byCat[c.id] || 0, l = +c.limit || 0, pp = l ? v / l : 0, w = l ? Math.min(100, pp * 100) : v / mx * 100;
-    const sm = l ? (v > l ? `<small class="bad">Excedido en ${fmt(v - l)}</small>` : `<small>Quedan ${fmt(l - v)} de ${fmt(l)}</small>`) : `<small>Sin límite</small>`;
-    return `<button class="strip" data-cat="${esc(c.id)}"><span class="nm"><span class="dot" style="background:${esc(c.color)}"></span>${esc(c.name)}</span><span class="am">${fmt(v)}</span><span class="track"><i style="width:${w}%;background:${l ? stCol(pp) : esc(c.color)}"></i></span>${sm}</button>`;
+    const v = C.byCat[c.id] || 0, has = conLim(c.id), l = limOf(c.id, ci), pp = l > 0 ? v / l : v > 0 && has ? 2 : 0, w = has ? Math.min(100, Math.max(0, pp * 100)) : v / mx * 100;
+    const sm = has ? (v > l ? `<small class="bad">Excedido en ${fmt(v - l)}</small>` : `<small>Quedan ${fmt(l - v)} de ${fmt(l)}</small>`) : `<small>Sin límite</small>`;
+    return `<button class="strip" data-cat="${esc(c.id)}"><span class="nm"><span class="dot" style="background:${esc(c.color)}"></span>${esc(c.name)}</span><span class="am">${fmt(v)}</span><span class="track"><i style="width:${w}%;background:${has ? stCol(pp) : esc(c.color)}"></i></span>${sm}</button>`;
   }).join('') : '<p class="muted">Sin categorías aún.</p>';
+  const MV = movidos(ci);
+  $('#movebtn').style.display = C.isPast || cs.filter(c => conLim(c.id)).length < 2 ? 'none' : '';
+  $('#moved').innerHTML = MV.length ? `<p class="sub" style="margin:14px 0 6px">Movido solo en este ciclo</p>` + MV.map(x => `<div class="crow" style="grid-template-columns:minmax(0,1fr) auto;margin-top:6px"><span><b>${fmt(+x.m)}</b> de ${esc(cat(x.a).name)} a ${esc(cat(x.b).name)}</span>${C.isPast ? '' : `<button class="btn sm rw" data-unmove="${esc(x.id)}">Deshacer</button>`}</div>`).join('') : '';
   const H = []; for (let i = ci - 5; i <= ci; i++) H.push([i, calc(i).spent]);
   const hm = Math.max(1, C.budget, ...H.map(h => h[1]));
   $('#hist').innerHTML = H.map(([i, v]) => `<div class="brow"><span>${cycShort(i)}</span><span class="t"><i style="width:${v / hm * 100}%;${i == ci ? '' : 'opacity:.45'}"></i>${C.budget ? `<u style="left:${C.budget / hm * 100}%"></u>` : ''}</span><b>${fmt(v)}</b></div>`).join('');
@@ -755,6 +772,42 @@ $('#ffix').addEventListener('submit', e => {
   put('Fijos', Object.assign({ id: f ? f.id : 'f' + Date.now().toString(36) }, d)); $('#dfix').close();
 });
 $('#fix-del').onclick = () => { const f = S.editFix; if (f) save({ table: 'Fijos', del: [f.id] }); $('#dfix').close(); };
+/* Mover disponible: de una categoría a otra, solo en el ciclo que se está viendo. */
+function moveInfo() {
+  const ci = S.cyc, a = $('#mv-a').value, b = $('#mv-b').value, m = Math.round(+$('#mv-m').value || 0), C = calc(ci), { pend, max } = paraMover(a, ci, C);
+  let h = `Puedes mover hasta <b>${fmt(max)}</b> desde ${esc(cat(a).name)}` + (pend ? `, ya descontados ${fmt(pend)} de gastos fijos que faltan por pagar` : '') + '.';
+  const ok = m > 0 && m <= max && a != b;
+  if (a == b) h = 'Elige dos categorías distintas.';
+  else if (m > max) h = `<span style="color:var(--bad)">Es más de lo que queda.</span> ` + h;
+  else if (ok) h = `${esc(cat(a).name)} queda con un límite de <b>${fmt(limOf(a, ci) - m)}</b> y ${esc(cat(b).name)} con <b>${fmt(limOf(b, ci) + m)}</b>, solo en ${esc(cycName(ci))}.`;
+  $('#mv-info').innerHTML = h; $('#mv-go').disabled = !ok;
+  return ok ? { a, b, m } : null;
+}
+$('#movebtn').onclick = () => {
+  const ci = S.cyc, C = calc(ci), L = catsSorted().filter(c => conLim(c.id)), A = L.filter(c => paraMover(c.id, ci, C).max > 0);
+  if (!A.length) { toast('A ninguna categoría le queda disponible en este ciclo'); return; }
+  $('#mv-a').innerHTML = A.map(c => `<option value="${esc(c.id)}">${esc(c.name)} (quedan ${fmt(paraMover(c.id, ci, C).max)})</option>`).join('');
+  $('#mv-b').innerHTML = L.map(c => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('');
+  // Parte por la que más le sobra y la que va más apretada.
+  $('#mv-a').value = A.slice().sort((x, y) => paraMover(y.id, ci, C).max - paraMover(x.id, ci, C).max)[0].id;
+  const uso = c => (C.byCat[c.id] || 0) / Math.max(1, limOf(c.id, ci));
+  $('#mv-b').value = L.filter(c => c.id != $('#mv-a').value).sort((x, y) => uso(y) - uso(x))[0].id;
+  $('#mv-m').value = ''; moveInfo(); $('#dmove').showModal();
+};
+['#mv-a', '#mv-b', '#mv-m'].forEach(s => $(s).addEventListener('input', moveInfo));
+$('#fmove').addEventListener('submit', e => {
+  e.preventDefault(); const x = moveInfo(); if (!x) return;
+  x.id = Date.now().toString(36);
+  save({ table: 'Config', rows: [{ id: movKey(S.cyc), value: JSON.stringify(movidos(S.cyc).concat(x)) }] });
+  $('#dmove').close(); toast(`${fmt(x.m)} pasaron de ${cat(x.a).name} a ${cat(x.b).name}`);
+});
+$('#moved').addEventListener('click', e => {
+  const b = e.target.closest('[data-unmove]'); if (!b) return;
+  const L = movidos(S.cyc), x = L.find(y => y.id == b.dataset.unmove); if (!x) return;
+  if (limOf(x.b, S.cyc) - x.m < 0) { toast(`Parte de eso ya salió de ${cat(x.b).name}: deshaz primero ese otro movimiento`); return; }
+  save({ table: 'Config', rows: [{ id: movKey(S.cyc), value: JSON.stringify(L.filter(y => y != x)) }] });
+  toast('Deshecho');
+});
 document.querySelectorAll('[data-close]').forEach(b => b.onclick = () => b.closest('dialog').close());
 
 $('#cfgform').addEventListener('input', () => S.cfgDirty = true);

@@ -52,8 +52,10 @@
     <div id="pace"></div>
    </div>
    <div class="card">
-    <div class="head"><h2>Por categoría</h2><span class="sub">Toca una para ver sus compras</span></div>
+    <div class="head"><h2>Por categoría</h2><button class="btn sm rw" id="movebtn" type="button">Mover disponible</button></div>
+    <p class="sub" style="margin-bottom:10px">Toca una para ver sus compras</p>
     <div class="strips" id="strips"></div>
+    <div id="moved"></div>
    </div>
   </div>
   <div class="card">
@@ -220,6 +222,16 @@
  <label>Categoría<select class="f" id="fix-cat"></select></label>
  <label>Palabra para reconocerlo en la tarjeta (opcional)<input class="f" id="fix-match" placeholder="NETFLIX"></label>
  <div class="acts"><button type="button" class="btn red sp" id="fix-del">Eliminar</button><button type="button" class="btn" data-close>Cancelar</button><button class="btn dark" type="submit">Guardar</button></div>
+</form></dialog>
+
+<dialog id="dmove"><form id="fmove">
+ <h2>Mover disponible</h2>
+ <p class="sub">Pasa parte del límite de una categoría a otra, solo en este ciclo. El presupuesto total no cambia.</p>
+ <label>Sacar de<select class="f" id="mv-a"></select></label>
+ <label>Pasar a<select class="f" id="mv-b"></select></label>
+ <label>Monto ($)<input class="f" id="mv-m" type="number" min="1" step="1" required inputmode="numeric"></label>
+ <div id="mv-info" class="sub" style="min-height:2.6em"></div>
+ <div class="acts"><button type="button" class="btn" data-close>Cancelar</button><button class="btn dark" type="submit" id="mv-go" disabled>Mover</button></div>
 </form></dialog>
 
 <dialog id="dimp"><form id="fimp">
