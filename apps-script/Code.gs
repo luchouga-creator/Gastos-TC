@@ -235,8 +235,10 @@ function borrar_(nombre, ids) {
   const h = encabezados_(sh);
   const datos = sh.getRange(2, 1, n - 1, h.length).getValues();
   const quedan = datos.filter(r => !quitar.has(String(r[0])));
-  sh.getRange(2, 1, n - 1, h.length).clearContent();
+  if (quedan.length === datos.length) return;
+  // Primero se escribe lo que queda y después se limpia el sobrante: si algo falla a la mitad, no se pierde nada.
   if (quedan.length) sh.getRange(2, 1, quedan.length, h.length).setValues(quedan);
+  sh.getRange(2 + quedan.length, 1, datos.length - quedan.length, h.length).clearContent();
 }
 
 function cargarTodo_() {
@@ -283,28 +285,68 @@ function gastoFijo_(m, fijos) {
 
 /* ======================= Gmail ======================= */
 
-const RX_COMPRA = /Transacci[oó]n por\s*(US\$|USD|\$)\s*([\d.,]+?)\.?\s+se realiz[oó] (?:una compra|un pago).*?Tarjeta de Cr[eé]dito[^*]*\*{4}(\d{4}) en (.+?)\s*,\s*el (\d{2})-(\d{2})-(\d{4}) a las (\d{2}:\d{2})/i;
+const RX_COMPRA = /Transacci[oó]n por\s*(US\$|USD|\$)\s*([\d.,]+?)\.?\s+se realiz[oó] (?:una compra|un pago).*?Tarjeta de Cr[eé]dito[^*]*\*{4}(\d{4}) en (.+?)\s*,\s*el (\d{2})-(\d{2})-(\d{4}) a las (\d{2}:\d{2})(?::(\d{2}))?/i;
+
+/** Hora local de Chile, en milisegundos, para compararla con la fecha y hora que trae un aviso. */
+const local_ = ms => Date.parse(Utilities.formatDate(new Date(ms), 'America/Santiago', "yyyy-MM-dd'T'HH:mm:ss") + 'Z');
+const instante_ = t => Date.parse(t.date + 'T' + t.time + ':00Z');
+
+/** Algunos comercios informan la hora en horario universal (3 o 4 horas más): si el aviso viene "del futuro", se pasa a hora de Chile. */
+function horaChile_(t, ref) {
+  ref = ref || Date.now();
+  const real = local_(ref);
+  if (instante_(t) - real < 5 * 6e4) return;
+  const d = new Date(instante_(t) - Math.round((ref - real) / 6e4) * 6e4).toISOString();
+  t.date = d.slice(0, 10); t.time = d.slice(11, 16);
+}
 
 /** Lee la compra que describe un aviso de Santander. Devuelve null si el aviso no es de una compra con tarjeta de crédito. */
-function compraDeAviso_(texto, usd, rx) {
+function compraDeAviso_(texto, usd, rx, ref) {
   const m = (rx || RX_COMPRA).exec(String(texto || '').replace(/\s+/g, ' '));
   if (!m) return null;
   const esUsd = /US/.test(m[1]);
-  const monto = esUsd ? Number(m[2].replace(/\./g, '').replace(',', '.')) : Number(m[2].replace(/[.,]/g, ''));
+  // Los decimales pueden venir con coma o con punto ("19,99" o "19.99"); en pesos, ",00" no es parte del monto.
+  const dec = /[.,](\d{2})$/.exec(m[2]), entero = Number((dec ? m[2].slice(0, -3) : m[2]).replace(/\D/g, ''));
+  const monto = esUsd && dec ? entero + Number(dec[1]) / 100 : entero;
   if (!monto) return null;
-  return {
-    src: 'ifttt', date: `${m[7]}-${m[6]}-${m[5]}`, time: m[8], card: m[3],
+  const t = {
+    src: 'ifttt', date: `${m[7]}-${m[6]}-${m[5]}`, time: m[8], seg: m[9] || '', card: m[3],
     merchant: m[4].replace(/\s+/g, ' ').trim(), amount: esUsd ? Math.round(monto * usd) : monto,
     usd: esUsd ? monto : '', cuotas: 1, created: Date.now()
   };
+  horaChile_(t, ref);
+  return t;
 }
 const claveCompra_ = t => [t.date, t.time || '', t.amount, t.card || ''].join('|');
 
-/** ¿La compra ya está? Compara fecha, hora, monto y tarjeta; o sin hora si la trajo el estado de cuenta. */
-function yaEsta_(t, movs, claves) {
-  return claves.has(claveCompra_(t)) ||
-    movs.some(x => x.src === 'estado' && x.date === t.date && Number(x.amount) === t.amount && (x.card || '') === t.card);
+/**
+ * ¿La compra ya está? Devuelve null si es nueva. Si ya está, devuelve los cambios que haya que guardar en esa fila (o {}).
+ * - El mismo aviso repetido: igual fecha, hora, monto y tarjeta (los segundos distinguen dos compras iguales seguidas).
+ * - Un aviso que llega tarde: la compra ya vino pegada del banco, en el estado de cuenta o anotada a mano. Se le pone la hora
+ *   a esa fila, para que una segunda compra igual no se confunda con ella.
+ */
+function yaEsta_(t, movs) {
+  const k = claveCompra_(t);
+  if (movs.some(x => claveCompra_(x) === k && (!x.seg || !t.seg || x.seg === t.seg))) return {};
+  const mias = new Set(movs.filter(x => x.src === 'ifttt' && x.card).map(x => x.card).concat(t.card));
+  const dias = x => Math.abs(Math.round((Date.parse(x.date) - Date.parse(t.date)) / 864e5));
+  const junto = m => normalizar_(m).replace(/ /g, '');
+  const parecido = x => { const a = junto(x.merchant), b = junto(t.merchant); return a && b && (a.indexOf(b) === 0 || b.indexOf(a) === 0) ? 0 : 1; };
+  const x = movs.filter(x => x.date && !x.time && x.tipo !== 'ingreso' && Number(x.amount) === t.amount && x.note !== 'Duplicado oculto' && (
+    (x.src === 'estado' && x.date === t.date && (x.card || '') === t.card) ||
+    // Lo pegado después de la compra ya la incluía; lo pegado antes es otra compra.
+    (x.src === 'pegado' && dias(x) <= 2 && (!x.card || mias.has(x.card)) && x.created && local_(x.created) >= instante_(t)) ||
+    (x.src === 'manual' && !x.hidden && dias(x) <= 1 && (!x.card || mias.has(x.card)))))
+    .sort((a, b) => dias(a) - dias(b) || parecido(a) - parecido(b))[0];
+  if (!x) return null;
+  const u = { time: t.time, seg: t.seg };
+  if (x.src !== 'estado') u.card = t.card;
+  Object.assign(x, u);
+  return Object.assign({ id: x.id }, u);
 }
+
+/** Un mismo mensaje puede traer varios avisos juntos (el teléfono los agrupa): se separan para leerlos todos. */
+const trozos_ = x => String(x || '').replace(/\s+/g, ' ').split(/(?=[Tt]ransacci[oó]n por )|(?<!, ?)(?=\bEl \d{2}-\d{2}-\d{4} )/).filter(p => p.trim());
 
 /* Avisos de las cuentas: giros y compras con débito, y transferencias desde o hacia una cuenta propia. */
 const RX_COMPRA_DEB = new RegExp(RX_COMPRA.source.replace('Cr[eé]dito', 'D[eé]bito'), 'i');
@@ -325,6 +367,7 @@ function cuentaDeAviso_(texto, usd) {
     const que = /giro/i.test(m[5]) ? 'Giro en Cajero Automatico' : (m[7] || m[5].replace(/^(compra|pago)( online)?( en)? /i, '')).trim();
     t = { date: `${m[3]}-${m[2]}-${m[1]}`, time: m[4], tipo: 'gasto', card: '', amount: pesos(m[8]), merchant: que, av: 'debito ' + m[6] };
   } else if ((m = compraDeAviso_(texto, usd, RX_COMPRA_DEB))) {
+    seg = m.seg;
     t = { date: m.date, time: m.time, tipo: 'gasto', card: '', amount: m.amount, merchant: m.merchant, av: 'debito ' + m.card };
   }
   if (!t || !t.amount) return null;
@@ -451,36 +494,49 @@ function recibirAviso_(clave, texto) {
   texto = String(texto).slice(0, 2000);
   if (/Ã/.test(texto)) { try { texto = decodeURIComponent(escape(texto)); } catch (x) { /* ya venía bien */ } }
   try {
-    return { ok: true, result: conBloqueo_(() => guardarAvisos_([texto])) };
+    return { ok: true, result: conBloqueo_(() => guardarAvisos_([{ texto: texto, ref: Date.now() }])) };
   } catch (err) {
     // Hoja ocupada: queda en espera y lo guarda la próxima sincronización.
-    props.setProperty('AV_' + Utilities.getUuid(), texto);
+    props.setProperty('AV_' + Utilities.getUuid(), Date.now() + '|' + texto);
     return { ok: true, result: 'en espera' };
   }
 }
 
-/** Guarda las compras y movimientos de cuenta nuevos de una lista de avisos y anota el último resultado en Config (ultimoAviso). */
-function guardarAvisos_(textos) {
+/** Guarda las compras y movimientos de cuenta nuevos de una lista de avisos { texto, ref: cuándo llegó } y anota el resultado en Config. */
+function guardarAvisos_(avisos) {
   const usd = Number(config_('usd')) || 950;
-  const compras = textos.map(x => compraDeAviso_(x, usd)).filter(Boolean);
-  const cuentas = textos.map(x => compraDeAviso_(x, usd) ? null : cuentaDeAviso_(x, usd)).filter(Boolean);
+  const compras = [], cuentas = [], bitacora = [];
+  avisos.forEach(a => {
+    let n = 0;
+    trozos_(a.texto).forEach(x => {
+      const c = compraDeAviso_(x, usd, null, a.ref), m = c ? null : cuentaDeAviso_(x, usd);
+      if (!c && !m) return;
+      n++; (c ? compras : cuentas).push(c || m);
+      bitacora.push({ t: a.ref, r: 'ok', x: (c || m).merchant + ' ' + clp_((c || m).amount) });
+    });
+    // Lo que no se reconoce queda anotado sin sus números (puede ser una clave o un dato de la cuenta).
+    if (!n) bitacora.push({ t: a.ref, r: 'no', x: a.texto.replace(/\s+/g, ' ').trim().replace(/\d/g, '#').slice(0, 140) });
+  });
   let res = 'recibido, pero no es un movimiento';
   if (compras.length || cuentas.length) {
     const movs = leer_('Movimientos'), cats = leer_('Categorias'), reglas = leer_('Reglas'), fijos = leer_('Fijos');
-    const claves = new Set(movs.map(claveCompra_)), nuevos = [];
+    const nuevos = [], cambios = [];
     compras.forEach(t => {
-      if (yaEsta_(t, movs, claves)) return;
-      claves.add(claveCompra_(t));
-      t.id = 'n' + claveCompra_(t).replace(/[^0-9]/g, '');
+      const ya = yaEsta_(t, movs);
+      if (ya) { if (ya.id) cambios.push(ya); return; }
+      t.id = 'n' + claveCompra_(t).replace(/[^0-9]/g, '') + (t.seg ? '_' + t.seg : '');
       t.cat = adivinarCategoria_(t.merchant, cats, reglas);
       t.fixedId = gastoFijo_(t.merchant, fijos);
-      nuevos.push(t);
+      nuevos.push(t); movs.push(t);
     });
     const filas = filasCuenta_(cuentas, movs, cats, reglas, fijos);
-    guardar_('Movimientos', nuevos.concat(filas));
+    guardar_('Movimientos', nuevos.concat(cambios, filas));
     res = nuevos.length ? 'compra guardada' : filas.length ? 'movimiento de cuenta guardado' : cuentas.length ? 'el movimiento ya estaba' : 'la compra ya estaba';
   }
-  setConfig_('ultimoAviso', Utilities.formatDate(new Date(), 'America/Santiago', 'dd-MM-yyyy HH:mm') + ' · ' + res);
+  let antes = [];
+  try { antes = JSON.parse(config_('avisos') || '[]'); } catch (e) { /* se empieza de nuevo */ }
+  guardar_('Config', [{ id: 'ultimoAviso', value: Utilities.formatDate(new Date(), 'America/Santiago', 'dd-MM-yyyy HH:mm') + ' · ' + res },
+    { id: 'avisos', value: JSON.stringify(antes.concat(bitacora).slice(-40)) }]);
   return res;
 }
 
@@ -489,8 +545,10 @@ function avisosEnEspera_() {
   const props = PropertiesService.getScriptProperties();
   const ks = props.getKeys().filter(k => k.indexOf('AV_') === 0);
   if (!ks.length) return;
-  guardarAvisos_(ks.map(k => props.getProperty(k)));
-  ks.forEach(k => props.deleteProperty(k));
+  try {
+    guardarAvisos_(ks.map(k => { const v = String(props.getProperty(k) || ''), m = /^(\d{13})\|([\s\S]*)$/.exec(v); return { texto: m ? m[2] : v, ref: m ? Number(m[1]) : Date.now() }; }));
+    ks.forEach(k => props.deleteProperty(k));
+  } catch (err) { console.error('Avisos en espera: ' + err); } // quedan para la próxima vuelta, sin detener el resto
 }
 
 /** Lo que ya se pidió a Gmail en esta misma ejecución, para no pedirlo dos veces. */
@@ -535,8 +593,7 @@ function revisar_(escribir) {
 
   // 1) Compras notificadas por IFTTT
   const mids = new Set(movs.map(m => m.mid).filter(Boolean));
-  const claves = new Set(movs.map(claveCompra_));
-  const nuevos = [], cuentas = [];
+  const nuevos = [], cuentas = [], cambios = [];
   // Solo los avisos desde la última sincronización (con 3 días de margen): revisar 45 días en cada vuelta agota el cupo de Gmail.
   const props = PropertiesService.getScriptProperties();
   const desde = Math.floor(((Number(config_('lastSync')) || 0) - 3 * 864e5) / 1000);
@@ -544,20 +601,20 @@ function revisar_(escribir) {
   listarMensajes_('from:action@ifttt.com subject:"Santander CL" ' + q, 600).forEach(id => {
     if (mids.has(id)) return;
     const msg = correo_(id, 'minimal');
-    const t = compraDeAviso_(msg.snippet, usd);
+    const t = compraDeAviso_(msg.snippet, usd, null, Number(msg.internalDate) || 0);
     if (!t) { const c = cuentaDeAviso_(msg.snippet, usd); if (c) cuentas.push(Object.assign(c, { mid: id })); return; }
-    if (yaEsta_(t, movs, claves)) return;
+    const ya = yaEsta_(t, movs);
+    if (ya) { if (ya.id) cambios.push(Object.assign(ya, { mid: id })); return; }
     t.id = 'g' + id;
     t.mid = id;
-    claves.add(claveCompra_(t));
     t.cat = adivinarCategoria_(t.merchant, cats, reglas);
     t.fixedId = gastoFijo_(t.merchant, fijos);
-    nuevos.push(t);
+    nuevos.push(t); movs.push(t);
   });
   nuevos.push.apply(nuevos, filasCuenta_(cuentas, movs, cats, reglas, fijos));
-  if (escribir && nuevos.length) guardar_('Movimientos', nuevos);
+  if (escribir && nuevos.length + cambios.length) guardar_('Movimientos', nuevos.concat(cambios));
   // Transferencias a otras personas: el teléfono casi nunca las avisa, pero siempre llega el comprobante por correo.
-  const transf = filasTransf_(movs.concat(nuevos.filter(x => x.date)), cats, reglas, fijos, q);
+  const transf = filasTransf_(movs.concat(nuevos.filter(x => x.date && x.src !== 'ifttt')), cats, reglas, fijos, q);
   if (escribir && transf.length) { guardar_('Movimientos', transf); nuevos.push.apply(nuevos, transf.filter(x => x.date)); }
 
   // 2) Estados de cuenta (PDF adjuntos de cada banco)
@@ -594,7 +651,7 @@ function revisar_(escribir) {
     if (descartados.size > nDesc) props.setProperty('DESCARTADOS', [...descartados].slice(-400).join(','));
     setConfig_('lastSync', String(Date.now()));
   }
-  return { compras: nuevos.length, estados: nuevosEst.length };
+  return { compras: nuevos.filter(x => x.date).length, estados: nuevosEst.length };
 }
 
 /** Bancos cuyos estados de cuenta llegan por correo con el PDF adjunto. */
@@ -676,6 +733,16 @@ function alertas() {
   const gasto = {};
   let total = 0;
   d.Movimientos.forEach(t => { const v = cargo_(t, i, C); if (v) { gasto[t.cat] = (gasto[t.cat] || 0) + v; total += v; } });
+  // Los pagos compensados se descuentan igual que en la app, para no avisar de un exceso que no existe.
+  let comp = [];
+  try { comp = JSON.parse(config_('compensa') || '[]') || []; } catch (e) { /* sin compensaciones */ }
+  const tiene = (m, k) => { const N = ' ' + normalizar_(m) + ' ', W = normalizar_(k).split(' ').filter(Boolean); return W.length > 0 && W.every(w => N.indexOf(' ' + w + ' ') >= 0); };
+  comp.filter(p => p && (p.g || p.c) && p.i).forEach(p => {
+    const inc = d.Movimientos.filter(t => t.tipo === 'ingreso' && !t.ignore && !t.hidden && t.date && (t.cyc ? mesIdx_(t.cyc) : C.cicloDe(t.date)) === i && tiene(t.merchant, p.i)).reduce((a, t) => a + (Number(t.amount) || 0), 0);
+    if (p.c) { gasto[p.c] = (gasto[p.c] || 0) - inc; total -= inc; return; }
+    let r = inc;
+    d.Movimientos.forEach(t => { const v = r > 0 && tiene(t.merchant, p.g) ? Math.min(r, cargo_(t, i, C)) : 0; if (v > 0) { gasto[t.cat] -= v; total -= v; r -= v; } });
+  });
   const enviados = JSON.parse(config_('alertasEnviadas') || '{}');
   const avisos = [];
   d.Categorias.forEach(c => {

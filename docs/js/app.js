@@ -77,7 +77,7 @@ function save(ops) {
   ops = [].concat(ops).filter(o => o.del ? o.del.length : (o.rows || []).length);
   if (!ops.length) return;
   if (RO) { toast('Este teléfono es de solo lectura'); return; }
-  ops.forEach(localApply);
+  ops.forEach(localApply); S.gen = (S.gen || 0) + 1;
   OUT.push(...ops); LS.set('outbox', OUT);
   cacheNow(); buildCycles(); render(); flush();
 }
@@ -100,7 +100,9 @@ async function load(quiet) {
   if (!API) return;
   try {
     await flush();
-    const j = await call('load');
+    let gen = S.gen, j = await call('load');
+    // Si mientras tanto se guardó algo, lo recibido puede ser anterior a ese cambio: se pide de nuevo.
+    if (S.gen !== gen) { await flush(); j = await call('load'); }
     setRO(j.solo);
     applyData(j.data); cacheNow();
     S.err = null;
@@ -134,6 +136,12 @@ function dedupCuotas() {
     if (L.length != 2) continue;
     const [a, b] = L.sort((x, y) => x.date.localeCompare(y.date)), e = S.estados.get(b.stmt);
     if (a.date != b.date && norm(a.merchant) != norm(b.merchant) && hasta(a.stmt) < hasta(b.stmt) && b.date < hasta(a.stmt) && b.note != RELEER && e && e.msgId && LS.get('pdfpass', '')) { mal.push(b); hide.push({ id: b.id, note: RELEER }); }
+  }
+  // Lo pegado antes del 21-12-2026 no reconocía los avisos de la tarjeta adicional y repitió algunas compras: se oculta la copia pegada.
+  const pega = m => norm(m).replace(/ /g, ''), V = live().filter(t => t.date >= '2026-12-01' && t.date <= '2026-12-21' && ncuo(t) == 1);
+  for (const p of V.filter(t => t.src == 'pegado' && !t.stmt && !t.time && +t.created < 1797822000000)) {
+    const a = V.find(t => t.src == 'ifttt' && t.date == p.date && +t.amount === +p.amount && t.card != p.card && +t.created < +p.created && pega(t.merchant).startsWith(pega(p.merchant)));
+    if (a) hide.push({ id: p.id, hidden: true, ignore: true, note: 'Duplicado oculto' });
   }
   // Filas dañadas por un error anterior: un cargo del estado de cuenta al que se le pegaron los datos de una compra en cuotas.
   // Se ocultan y su estado de cuenta se vuelve a leer, lo que las repara con el monto correcto.
@@ -517,6 +525,8 @@ function renderAjustes() {
   }
   if (!S.devDirty) { $('#dv-name').value = LS.get('me', ''); $('#dv-pdfpass').value = LS.get('pdfpass', ''); }
   $('#lastsync').textContent = S.cfg.lastSync ? `Última revisión de Gmail en el servidor: ${new Date(+S.cfg.lastSync).toLocaleString('es-CL')} (se revisa cada 15 minutos).` : '';
+  let av = []; try { av = JSON.parse(S.cfg.avisos || '[]'); } catch (e) {}
+  if ($('#avisos')) $('#avisos').innerHTML = av.slice().reverse().map(a => `<div class="crow" style="grid-template-columns:1fr auto"><span><b>${esc(a.x)}</b><div class="kw">${esc(new Date(+a.t).toLocaleString('es-CL', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }))}</div></span><span class="pill ${a.r == 'ok' ? 'ok' : 'pend'}">${a.r == 'ok' ? 'Leído' : 'No es movimiento'}</span></div>`).join('') || '<p class="muted">Aún no hay avisos registrados.</p>';
   renderComp();
   $('#catlist').innerHTML = catsSorted().map(c => `<div class="crow"><span class="dot" style="background:${esc(c.color)}"></span><span><b>${esc(c.name)}</b><div class="kw">${esc(c.kw || 'Sin palabras clave')}</div></span><span style="font-weight:600">${+c.limit ? fmt(+c.limit) : 'Sin límite'}</span><button class="btn sm" data-ecat="${esc(c.id)}">Editar</button></div>`).join('') || '<p class="muted">Sin categorías.</p>';
 }
@@ -1000,12 +1010,19 @@ $('#importbtn').onclick = () => {
   $('#imp-card').innerHTML = '<option value="">No sé / varias tarjetas</option>' + cs.map(c => `<option value="${esc(c)}">${esc(cardName(c))}</option>`).join('');
   $('#imp-text').value = ''; $('#imp-file').value = ''; $('#imp-sum').textContent = ''; $('#imp-go').disabled = true; S.imp = null;
   $('#dimp').showModal();
+  load(true); // trae los avisos recién llegados, para no repetirlos
 };
 $('#imp-text').addEventListener('input', previewImport);
 $('#imp-card').addEventListener('change', () => $('#imp-file').value ? previewFile() : previewImport());
 $('#imp-file').addEventListener('change', previewFile);
-$('#fimp').addEventListener('submit', e => {
-  e.preventDefault(); if (!S.imp || !(S.imp.rows.length || S.imp.cfg)) return;
+$('#fimp').addEventListener('submit', async e => {
+  e.preventDefault(); if ($('#imp-go').disabled || !S.imp || !(S.imp.rows.length || S.imp.cfg)) return;
+  // Un aviso pudo guardarse mientras se pegaba: se compara otra vez con lo último del servidor antes de agregar.
+  $('#imp-go').disabled = true; $('#imp-sum').textContent = 'Comprobando lo último que llegó…';
+  await load(true);
+  if (!$('#dimp').open) return;
+  if ($('#imp-file').value) await previewFile(); else previewImport();
+  if (!S.imp || !(S.imp.rows.length || S.imp.cfg)) { $('#dimp').close(); toast('Ya estaba todo en la app'); return; }
   const n = S.imp.nuevos.length;
   save([{ table: 'Movimientos', rows: S.imp.rows }].concat(S.imp.cfg ? [{ table: 'Config', rows: S.imp.cfg }] : []));
   $('#dimp').close(); S.imp = null;
