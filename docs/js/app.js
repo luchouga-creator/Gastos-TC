@@ -295,9 +295,14 @@ function calc(ci) {
     const di = inCycle ? Math.min(R.days - 1, Math.max(0, dd(R.start, pd(t.date)))) : 0;
     if (!inCycle || t.fixedId || t.src == 'cuenta') carry += v;
     daily[di] += v;
-    if (t.fixedId && base(t) == ci) fixedPaid.add(t.fixedId);
   }
-  const pending = [...S.fixed.values()].filter(f => !fixedPaid.has(f.id));
+  // Pendiente de cada gasto fijo: lo que falta por ver en los movimientos. Lo que otra persona devuelve no se descuenta.
+  const DC = delCiclo(ci), M = marcas(ci), pending = [];
+  for (const f of S.fixed.values()) {
+    const p = pagado(f, DC);
+    if (p.ok || (p.sum && M[f.id])) { fixedPaid.add(f.id); continue; }
+    if (tocaEl(f, ci) && !compFijo(f) && +f.amount > p.sum) pending.push(Object.assign({}, f, { amount: +f.amount - p.sum }));
+  }
   const pendSum = pending.reduce((a, f) => a + (+f.amount || 0), 0);
   const budget = [...S.cats.values()].reduce((a, c) => a + (+c.limit || 0), 0);
   const now = pd(today()), cur = cycleOf(today());
@@ -322,7 +327,7 @@ function render() {
   if (S.view == 'cuenta') renderCuenta(ci, C);
   if (S.view == 'cuotas') renderCuotas(ci);
   if (S.view == 'estados') renderEstados();
-  if (S.view == 'fijos') renderFijos(C);
+  if (S.view == 'fijos') renderFijos();
   if (S.view == 'ajustes') renderAjustes();
 }
 
@@ -345,6 +350,7 @@ const stCol = p => p > 1 ? 'var(--bad)' : p >= .8 ? 'var(--warn)' : 'var(--pri)'
 
 function renderResumen(ci, C) {
   const { R } = C;
+  avisoPagos(ci, C);
   const left = C.isCur ? R.days - C.el + 1 : C.isPast ? 0 : R.days;
   $('#crange').textContent = `${fd(R.start)} – ${fd(R.end)} · cierra el ${fd(R.close)}` + (CY.known.has(ci) ? '' : ' (aprox.)') + ' · ' + (C.isCur ? `quedan ${left} día${left == 1 ? '' : 's'}` : C.isPast ? 'ciclo cerrado' : 'ciclo futuro');
   $('#spent').textContent = fmt(C.spent);
@@ -524,14 +530,106 @@ function renderEstados() {
   }).join('') : `<div class="empty"><h3>Aún no hay estados de cuenta</h3><p>Pulsa Sincronizar: el servidor los busca en tu Gmail. También puedes subir un PDF.</p></div>`;
 }
 
-function renderFijos(C) {
-  const F = [...S.fixed.values()].sort((a, b) => (+a.day || 0) - (+b.day || 0));
-  $('#fixlist').innerHTML = F.length ? `<p class="sub" style="margin-bottom:6px">${fmt(F.reduce((a, f) => a + (+f.amount || 0), 0))} al mes · pendientes este ciclo: <b>${fmt(C.pendSum)}</b></p>` + F.map(f => {
-    const c = cat(f.cat), paid = C.fixedPaid.has(f.id);
-    return `<div class="crow"><span class="dot" style="background:${esc(c.color)}"></span><span><b>${esc(f.name)}</b><div class="kw">Día ${esc(f.day || '—')} · ${esc(c.name)} · ${fmt(+f.amount || 0)}</div></span><span class="pill ${paid ? 'ok' : 'pend'}">${paid ? 'Pagado' : 'Pendiente'}</span><span style="display:flex;gap:6px">${paid ? '' : `<button class="btn sm" data-pay="${esc(f.id)}">Registrar</button>`}<button class="btn sm" data-fix="${esc(f.id)}">Editar</button></span></div>`;
-  }).join('') : `<div class="empty"><h3>Sin gastos fijos</h3><p>Agrega el dividendo, la Isapre, el colegio o las cuentas para que la proyección considere lo que falta pagar.</p></div>`;
+/* ---------- pagos del ciclo ----------
+   Checklist: las tarjetas salen de los estados de cuenta (monto y vencimiento) y el resto, de los gastos fijos. Se marca solo lo que
+   ya aparece pagado en las cuentas; lo demás se marca a mano y queda en Config (pagos_AAAA-MM). */
+const pagoKey = ci => 'pagos_' + mk(ci);
+const marcas = ci => { try { return JSON.parse(S.cfg[pagoKey(ci)] || '{}') || {}; } catch (e) { return {}; } };
+/** Fecha en que toca un gasto fijo dentro del ciclo, o '' si ese mes no corresponde (p. ej. contribuciones). */
+function tocaEl(f, ci) {
+  const R = cycRange(ci), y = i => Math.floor(i / 12), m = i => i % 12 + 1;
+  const ds2 = [ci - 1, ci].map(i => `${y(i)}-${pad(m(i))}-${pad(Math.min(+f.day || 1, dim(y(i), m(i))))}`);
+  const d = ds2.find(x => pd(x) >= R.start && pd(x) < R.close) || ds2[1];
+  return !f.meses || String(f.meses).split(',').includes(String(+d.slice(5, 7))) ? d : '';
 }
-
+/** Quién devuelve un gasto fijo, si está en los pagos compensados. */
+const compFijo = f => comps().find(p => p.g && hasWords(f.match, p.g));
+/** Lo pagado de un gasto fijo entre los movimientos del ciclo. Se da por pagado al llegar al 80% del monto esperado. */
+function pagado(f, L) {
+  const P = L.filter(t => t.fixedId == f.id || (f.match && hasWords(t.merchant, f.match))), sum = P.reduce((a, t) => a + (+t.amount || 0), 0);
+  return { sum, ok: sum > 0 && sum >= .8 * (+f.amount || 0), date: P.map(t => t.date).sort().pop() || '' };
+}
+const delCiclo = ci => live().filter(t => t.tipo != 'ingreso' && base(t) == ci);
+function listaPagos(ci) {
+  const M = marcas(ci), cur = cycleOf(today()), out = [], porTarjeta = new Map();
+  for (const e of S.estados.values()) {
+    if (e.estado != 'procesado' || e.tipo == 'cuenta' || !e.pagarHasta) continue;
+    const k = [e.banco || 'santander', e.tarjeta, e.moneda || 'CLP'].join('|'); if (!porTarjeta.has(k)) porTarjeta.set(k, []); porTarjeta.get(k).push(e);
+  }
+  const egr = visible().filter(t => t.src == 'cuenta' && t.tipo != 'ingreso');
+  for (const [k, L] of porTarjeta) {
+    const [banco, tarjeta, moneda] = k.split('|'), name = 'Tarjeta ' + (BANCO[banco] || banco) + (moneda == 'USD' ? ' (dólares)' : ''), sub = '••' + tarjeta;
+    L.sort((a, b) => a.pagarHasta.localeCompare(b.pagarHasta));
+    const e = L.filter(x => cycleOf(x.pagarHasta) == ci).pop();
+    if (e) {
+      if (!(+e.total > 0)) continue;
+      const lim = ds(new Date(pd(e.pagarHasta).getTime() + 20 * DAY));
+      const p = egr.find(t => t.date > e.hasta && t.date <= lim && (moneda == 'USD' ? /DIVISAS/i.test(t.merchant) : +t.amount === +e.total && (/^Pago de tarjeta/.test(t.note || '') || CTA_TARJETA.test(t.merchant) || /TARJETA/i.test(t.merchant))));
+      out.push({ key: 'tc:' + k, name, sub, due: e.pagarHasta, real: true, amount: moneda == 'USD' ? Math.round(e.total * usdRate()) : +e.total, txt: moneda == 'USD' ? fmtU(+e.total) : '', hecho: p ? p.date : '' });
+    } else if (ci == cur && moneda != 'USD') {
+      const u = L[L.length - 1], i = mi(u.pagarHasta) + 1;
+      if (cycleOf(u.pagarHasta) < ci && cycleOf(u.pagarHasta) >= ci - 2) out.push({ key: 'tc:' + k, name, sub, due: `${mk(i)}-${pad(Math.min(+u.pagarHasta.slice(8), dim(Math.floor(i / 12), i % 12 + 1)))}`, falta: true, amount: 0 });
+    }
+  }
+  const L = delCiclo(ci);
+  for (const f of S.fixed.values()) {
+    const due = tocaEl(f, ci); if (!due) continue;
+    const p = pagado(f, L), c = compFijo(f);
+    if (ci < cur && !p.ok && !M[f.id]) continue; // en un ciclo cerrado solo se muestra lo que se pagó
+    out.push({ key: f.id, fix: f.id, name: f.name, due, amount: +f.amount || 0, auto: !!f.auto, parcial: !p.ok && p.sum, hecho: p.ok ? p.date : '', comp: c ? c.i : '' });
+  }
+  return out.map(x => Object.assign(x, { marca: M[x.key] || 0, listo: !!(x.hecho || M[x.key]) })).sort((a, b) => a.listo - b.listo || a.due.localeCompare(b.due) || b.amount - a.amount);
+}
+const cuando = d => { const n = dd(pd(today()), pd(d)); return n == 0 ? 'hoy' : n == 1 ? 'mañana' : n > 1 ? `en ${n} días` : ''; };
+function renderFijos() {
+  const ci = S.cyc, L = listaPagos(ci), F = L.filter(x => !x.listo), falta = F.reduce((a, x) => a + x.amount, 0);
+  $('#pagos-t').textContent = 'Pagos de ' + cycName(ci).toLowerCase();
+  $('#pagos-s').innerHTML = L.length ? `<b>${L.length - F.length} de ${L.length}</b> listos` + (F.length ? ` · faltan <b>${fmt(falta)}</b>` : ' · no queda nada por pagar') : '';
+  $('#pagos-p').style.width = L.length ? (L.length - F.length) / L.length * 100 + '%' : '0';
+  $('#fixlist').innerHTML = L.map(x => {
+    const venc = !x.listo && x.due < today();
+    const det = x.hecho ? `Pagado el ${fd(pd(x.hecho))}, según tu cuenta` : x.marca ? `Marcado por ti el ${fd(new Date(+x.marca))}`
+      : (x.real ? (venc ? 'Venció el ' : 'Vence el ') : x.falta ? 'Vence cerca del ' : x.auto ? (venc ? 'Se descontaba solo el ' : 'Se descuenta solo el ') : venc ? 'Tocaba el ' : 'Toca el ') + fd(pd(x.due)) + (cuando(x.due) ? ' · ' + cuando(x.due) : '');
+    const mas = [x.falta && !x.listo ? 'Aún no llega su estado de cuenta: revisa el monto en el banco' : '', x.parcial && !x.listo ? `Ya pagaste ${fmt(x.parcial)}` : '', x.comp ? 'Lo devuelve ' + x.comp : ''].filter(Boolean).join(' · ');
+    return `<div class="crow pago${x.listo ? ' listo' : ''}"><input type="checkbox" data-pago="${esc(x.key)}" aria-label="${esc(x.name)} pagado"${x.listo ? ' checked' : ''}${x.hecho || RO ? ' disabled' : ''}><span><b>${esc(x.name)}</b>${x.sub ? ` <span class="sub">${esc(x.sub)}</span>` : ''}<div class="kw"${venc && x.real ? ' style="color:var(--bad)"' : ''}>${esc(det)}</div>${mas ? `<div class="kw">${esc(mas)}</div>` : ''}</span><span class="m"><b>${x.falta ? 'Por ver' : x.txt ? x.txt : x.amount ? fmt(x.amount) : 'Por ver'}</b>${x.fix ? `<button class="btn sm" data-fix="${esc(x.fix)}">Editar</button>` : ''}</span></div>`;
+  }).join('') || `<div class="empty"><h3>Nada por pagar todavía</h3><p>Las tarjetas aparecen solas cuando llega su estado de cuenta. Agrega tus cuentas de cada mes para no olvidar ninguna.</p></div>`;
+  const otros = [...S.fixed.values()].filter(f => !tocaEl(f, ci));
+  $('#pagos-o').innerHTML = otros.length ? `<p class="sub" style="margin:14px 0 6px">No tocan en este ciclo</p>` + otros.map(f => `<div class="crow" style="grid-template-columns:minmax(0,1fr) auto;margin-top:6px"><span><b>${esc(f.name)}</b><div class="kw">${esc(String(f.meses).split(',').map(m => MESL[m - 1]).join(', '))}</div></span><button class="btn sm" data-fix="${esc(f.id)}">Editar</button></div>`).join('') : '';
+  $('#sugbtn').style.display = sugeridos().some(s => s.si || !S.fixed.size) ? '' : 'none';
+}
+/** Aviso en el Resumen: pagos sin marcar que vencen dentro de una semana o ya pasaron. */
+function avisoPagos(ci, C) {
+  const L = C.isCur ? listaPagos(ci).filter(x => !x.listo && dd(pd(today()), pd(x.due)) <= 7) : [];
+  $('#paynote').innerHTML = L.length ? `<a class="note warn" href="#fijos" style="display:block;color:inherit;text-decoration:none"><b>${L.length == 1 ? 'Te falta 1 pago' : `Te faltan ${L.length} pagos`}</b> para los próximos días: ${L.slice(0, 3).map(x => `${esc(x.name)} (${fd(pd(x.due))})`).join(', ')}${L.length > 3 ? ` y ${L.length - 3} más` : ''}. <u>Ver lista</u></a>` : '';
+}
+/** Pagos que se repiten cada mes en tus cuentas y tarjetas y que aún no están en la lista. */
+const CAT_CUENTAS = ['dividendo', 'basicos', 'colegio', 'universidad', 'contribuciones'];
+function sugeridos() {
+  const cur = cycleOf(today()), G = new Map(), F = [...S.fixed.values()], out = [];
+  for (const t of live()) {
+    if (t.tipo == 'ingreso' || ncuo(t) > 1 || !(+t.amount > 0)) continue;
+    const i = base(t); if (i < cur - 3 || i >= cur) continue;
+    const k = norm(t.merchant).replace(/^TRANSFERENCIA A /, ''), deCta = t.src == 'cuenta';
+    if (/GIRO|COMISION|COM MANTENCION|TARJETA/.test(k) || (!CAT_CUENTAS.includes(t.cat) && (!deCta || /^Transferencia/i.test(t.merchant)))) continue;
+    if (!G.has(k)) G.set(k, { k, t, c: new Map(), off: [] });
+    const g = G.get(k); g.c.set(i, (g.c.get(i) || 0) + +t.amount); g.off.push(+t.date.slice(8) >= 22 ? +t.date.slice(8) - 31 : +t.date.slice(8)); // fin de mes se cuenta como antes del día 1
+    if (t.date > g.t.date) g.t = t;
+  }
+  for (const g of G.values()) {
+    if (!g.c.has(cur - 1) || g.c.size < 2 || F.some(f => f.match && hasWords(g.k, f.match))) continue;
+    const V = [...g.c.values()], ult = g.c.get(cur - 1), prom = V.reduce((a, b) => a + b, 0) / V.length, igual = V.every(v => Math.abs(v - ult) <= ult * .05);
+    const off = g.off.sort((a, b) => a - b)[Math.floor(g.off.length / 2)], p = comps().find(x => x.g && hasWords(g.k, x.g));
+    const name = p && p.n ? p.n : /HIPOTEC/.test(g.k) ? 'Dividendo' : /SERVIPAG/.test(g.k) ? 'Cuentas en Servipag' : /COMUNIDAD|GASTO COMUN/.test(g.k) ? 'Gasto común' : /CONSUMO/.test(g.k) ? 'Crédito de consumo' : /SEG VIDA/.test(g.k) ? 'Seguro de vida' : g.t.merchant.replace(/^(Transferencia a|PAC|PAGO EN LINEA)\s+/i, '').replace(/ SPA$/i, '').replace(/[A-ZÁÉÍÓÚÑ]{4,}/g, w => w[0] + w.slice(1).toLowerCase());
+    out.push({ name, amount: igual ? ult : Math.round(prom / 1000) * 1000, day: off > 0 ? off : off + 31, cat: S.cats.has(g.t.cat) ? g.t.cat : 'otros', match: g.k, auto: /^(PAC|PAGO CUOTA CREDITO)\b/.test(g.k) ? '1' : '', si: true });
+  }
+  const falta = (rx, o) => { if (!F.some(f => rx.test(norm(f.name)))) out.push(Object.assign({ amount: 0, match: '', auto: '' }, o, { cat: S.cats.has(o.cat) ? o.cat : 'otros' })); };
+  if (F.length || out.length) {
+    falta(/ISAPRE|FONASA/, { name: 'Isapre', day: 10, cat: 'isapre' });
+    falta(/CONTRIBUCION/, { name: 'Contribuciones', day: 30, cat: 'contribuciones', meses: '4,6,9,11' });
+    falta(/PERMISO|PATENTE/, { name: 'Permiso de circulación', day: 31, cat: 'contribuciones', meses: '3' });
+  }
+  return out.sort((a, b) => !!b.si - !!a.si || b.amount - a.amount);
+}
 function renderAjustes() {
   const sel = $('#cfg-close');
   if (!sel.options.length) sel.innerHTML = Array.from({ length: 31 }, (_, i) => `<option value="${i + 1}">Día ${i + 1}</option>`).join('');
@@ -542,7 +640,7 @@ function renderAjustes() {
   }
   if (!S.devDirty) { $('#dv-name').value = LS.get('me', ''); $('#dv-pdfpass').value = LS.get('pdfpass', ''); }
   $('#lastsync').textContent = S.cfg.lastSync ? `Última revisión de Gmail en el servidor: ${new Date(+S.cfg.lastSync).toLocaleString('es-CL')} (se revisa cada 15 minutos).` : '';
-  let av = []; try { av = JSON.parse(S.cfg.avisos || '[]'); } catch (e) {}
+  let av = []; try { av = JSON.parse(S.cfg.avisos || '[]').filter((a, i, L) => !L.slice(0, i).some(b => b.t == a.t && b.x == a.x)); } catch (e) {}
   if ($('#avisos')) $('#avisos').innerHTML = av.slice().reverse().map(a => `<div class="crow" style="grid-template-columns:1fr auto"><span><b>${esc(a.x)}</b><div class="kw">${esc(new Date(+a.t).toLocaleString('es-CL', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }))}</div></span><span class="pill ${a.r == 'ok' ? 'ok' : 'pend'}">${a.r == 'ok' ? 'Leído' : 'No es movimiento'}</span></div>`).join('') || '<p class="muted">Aún no hay avisos registrados.</p>';
   renderComp();
   $('#catlist').innerHTML = catsSorted().map(c => `<div class="crow"><span class="dot" style="background:${esc(c.color)}"></span><span><b>${esc(c.name)}</b><div class="kw">${esc(c.kw || 'Sin palabras clave')}</div></span><span style="font-weight:600">${+c.limit ? fmt(+c.limit) : 'Sin límite'}</span><button class="btn sm" data-ecat="${esc(c.id)}">Editar</button></div>`).join('') || '<p class="muted">Sin categorías.</p>';
@@ -761,15 +859,32 @@ $('#cat-del').onclick = () => {
 };
 
 function openFix(f) {
-  S.editFix = f || null; $('#dfix-t').textContent = f ? 'Editar gasto fijo' : 'Nuevo gasto fijo';
+  S.editFix = f || null; $('#dfix-t').textContent = f ? 'Editar pago' : 'Nuevo pago';
   fillCatSelect($('#fix-cat'), f ? f.cat : 'dividendo');
   $('#fix-name').value = f ? f.name : ''; $('#fix-amount').value = f ? f.amount : ''; $('#fix-day').value = f ? f.day : 5; $('#fix-match').value = f ? (f.match || '') : '';
+  $('#fix-meses').value = f && f.meses || ''; $('#fix-auto').checked = !!(f && f.auto);
   $('#fix-del').style.display = f ? '' : 'none'; $('#dfix').showModal();
 }
 $('#ffix').addEventListener('submit', e => {
   e.preventDefault(); const f = S.editFix;
-  const d = { name: $('#fix-name').value.trim(), amount: Math.round(+$('#fix-amount').value || 0), day: +$('#fix-day').value || 1, cat: $('#fix-cat').value, match: $('#fix-match').value.trim() };
+  const d = { name: $('#fix-name').value.trim(), amount: Math.round(+$('#fix-amount').value || 0), day: +$('#fix-day').value || 1, cat: $('#fix-cat').value, match: $('#fix-match').value.trim(), meses: $('#fix-meses').value, auto: $('#fix-auto').checked ? '1' : '' };
   put('Fijos', Object.assign({ id: f ? f.id : 'f' + Date.now().toString(36) }, d)); $('#dfix').close();
+});
+$('#fixlist').addEventListener('change', e => {
+  const b = e.target.closest('[data-pago]'); if (!b) return;
+  const M = marcas(S.cyc); if (b.checked) M[b.dataset.pago] = Date.now(); else delete M[b.dataset.pago];
+  put('Config', { id: pagoKey(S.cyc), value: JSON.stringify(M) });
+});
+$('#sugbtn').onclick = () => {
+  S.sug = sugeridos();
+  $('#suglist').innerHTML = S.sug.map((s, i) => `<label class="ck"><input type="checkbox" value="${i}"${s.si ? ' checked' : ''}><span><b>${esc(s.name)}</b> · ${s.amount ? 'cerca de ' + fmt(s.amount) : 'monto por definir'}<br><span class="sub">${s.meses ? esc(s.meses.split(',').map(m => MESL[m - 1]).join(', ')) : 'Día ' + s.day}${s.auto ? ' · se descuenta solo' : ''}${s.match ? ' · ' + esc(s.match) : ''}</span></span></label>`).join('');
+  $('#dsug').showModal();
+};
+$('#fsug').addEventListener('submit', e => {
+  e.preventDefault();
+  const rows = [...document.querySelectorAll('#suglist input:checked')].map(i => { const s = Object.assign({}, S.sug[+i.value]); delete s.si; return Object.assign({ id: 'f' + Date.now().toString(36) + i.value }, s); });
+  save({ table: 'Fijos', rows }); $('#dsug').close();
+  if (rows.length) toast(`${rows.length} pago${rows.length == 1 ? '' : 's'} agregado${rows.length == 1 ? '' : 's'} a la lista`);
 });
 $('#fix-del').onclick = () => { const f = S.editFix; if (f) save({ table: 'Fijos', del: [f.id] }); $('#dfix').close(); };
 /* Mover disponible: de una categoría a otra, solo en el ciclo que se está viendo. */
@@ -1108,7 +1223,7 @@ $('#addinc').onclick = () => openTx(null, { tipo: 'ingreso' });
 $('#addcat').onclick = () => openCat(null);
 $('#addfix').onclick = () => openFix(null);
 document.addEventListener('click', async e => {
-  const el = e.target.closest('[data-tx],[data-cat],[data-ecat],[data-fix],[data-pay],[data-read],[data-diag],[data-goimp]'); if (!el) return;
+  const el = e.target.closest('[data-tx],[data-cat],[data-ecat],[data-fix],[data-read],[data-diag],[data-goimp]'); if (!el) return;
   const d = el.dataset;
   if (d.goimp) { $('#importbtn').click(); return; }
   if (d.diag) {
@@ -1127,7 +1242,6 @@ document.addEventListener('click', async e => {
   else if (d.cat) { S.fcat = d.cat; refreshFilters(); location.hash = 'movimientos'; }
   else if (d.ecat) openCat(S.cats.get(d.ecat));
   else if (d.fix) openFix(S.fixed.get(d.fix));
-  else if (d.pay) { const f = S.fixed.get(d.pay); openTx(null, { merchant: f.name, amount: f.amount, cat: f.cat, fixedId: f.id }); }
   else if (d.read) {
     if (!LS.get('pdfpass', '')) { toast('Primero guarda la clave de los PDF en Ajustes'); return; }
     el.disabled = true; el.textContent = 'Leyendo…';

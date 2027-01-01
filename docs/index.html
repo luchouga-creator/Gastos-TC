@@ -21,7 +21,7 @@
   <button class="btn" id="syncbtn" title="Traer compras y estados de cuenta nuevos"><span class="spin"></span><span class="lbl">Sincronizar</span></button>
  </div>
  <div class="wrap"><nav class="tabs" id="tabs">
-  <a href="#resumen">Resumen</a><a href="#movimientos">Movimientos</a><a href="#cuenta">Cuenta</a><a href="#cuotas">Cuotas</a><a href="#estados">Estados de cuenta</a><a href="#fijos">Gastos fijos</a><a href="#ajustes">Ajustes</a>
+  <a href="#resumen">Resumen</a><a href="#movimientos">Movimientos</a><a href="#fijos">Pagos</a><a href="#cuenta">Cuenta</a><a href="#cuotas">Cuotas</a><a href="#estados">Estados de cuenta</a><a href="#ajustes">Ajustes</a>
  </nav></div>
 </header>
 
@@ -42,6 +42,7 @@
  </section>
 
  <section class="view" id="v-resumen">
+  <div id="paynote"></div>
   <div class="hero">
    <div class="card read">
     <div class="sub" id="crange"></div>
@@ -131,9 +132,13 @@
 
  <section class="view" id="v-fijos">
   <div class="card">
-   <div class="head"><h2>Gastos fijos del mes</h2><button class="btn dark" id="addfix">+ Nuevo gasto fijo</button></div>
-   <p class="sub" style="margin-bottom:12px">Dividendo, Isapre, colegio, cuentas… Lo pendiente se descuenta de lo que te queda en el ciclo.</p>
+   <div class="head"><h2 id="pagos-t">Pagos</h2><button class="btn dark" id="addfix">+ Agregar pago</button></div>
+   <p class="sub" id="pagos-s"></p>
+   <div class="prog" style="margin:8px 0 12px"><i id="pagos-p" style="background:var(--ok)"></i></div>
+   <p class="rw" style="margin-bottom:12px"><button class="btn" id="sugbtn" type="button">Agregar mis pagos habituales</button></p>
    <div class="ctable" id="fixlist"></div>
+   <div id="pagos-o"></div>
+   <p class="sub" style="margin-top:12px">Marca cada pago al hacerlo. La app no paga nada: solo lleva la lista. Cuando importas los movimientos de la cuenta, los que reconoce se marcan solos.</p>
   </div>
  </section>
 
@@ -216,12 +221,21 @@
 </form></dialog>
 
 <dialog id="dfix"><form id="ffix">
- <h2 id="dfix-t">Gasto fijo</h2>
+ <h2 id="dfix-t">Pago</h2>
  <label>Nombre<input class="f" id="fix-name" required placeholder="Dividendo"></label>
  <div class="f2"><label>Monto mensual ($)<input class="f" id="fix-amount" type="number" min="0" step="1" required></label><label>Día de pago<input class="f" id="fix-day" type="number" min="1" max="31" value="5"></label></div>
  <label>Categoría<select class="f" id="fix-cat"></select></label>
- <label>Palabra para reconocerlo en la tarjeta (opcional)<input class="f" id="fix-match" placeholder="NETFLIX"></label>
+ <label>Se paga<select class="f" id="fix-meses"><option value="">Todos los meses</option><option value="4,6,9,11">Abril, junio, septiembre y noviembre</option><option value="3">En marzo</option><option value="3,8">Marzo y agosto</option></select></label>
+ <label>Texto para reconocerlo en la cuenta o tarjeta (opcional)<input class="f" id="fix-match" placeholder="SERVIPAG"></label>
+ <label class="ck"><input type="checkbox" id="fix-auto"><span>Se descuenta solo (pago automático)</span></label>
  <div class="acts"><button type="button" class="btn red sp" id="fix-del">Eliminar</button><button type="button" class="btn" data-close>Cancelar</button><button class="btn dark" type="submit">Guardar</button></div>
+</form></dialog>
+
+<dialog id="dsug"><form id="fsug">
+ <h2>Pagos habituales</h2>
+ <p class="sub">Los encontré en tus últimos tres ciclos. Deja marcados los que quieres en tu lista; después puedes editarlos.</p>
+ <div class="form" id="suglist"></div>
+ <div class="acts"><button type="button" class="btn" data-close>Cancelar</button><button class="btn dark" type="submit">Agregar</button></div>
 </form></dialog>
 
 <dialog id="dmove"><form id="fmove">

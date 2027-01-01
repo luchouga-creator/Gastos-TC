@@ -130,4 +130,11 @@ body.nosetup header nav,body.nosetup .cyc,body.nosetup #syncbtn,body.nosetup .fa
 /* Solo lectura: sin botones de edición */
 .ro-only{display:none}
 .ro .ro-only{display:block}
-.ro .rw,.ro #importbtn,.ro #addtx,.ro #fab,.ro #addinc,.ro [data-goimp],.ro #addcuo,.ro label[for=pdfup],.ro [data-read],.ro [data-diag],.ro #addfix,.ro [data-pay],.ro [data-fix],.ro [data-ecat],.ro #addcat,.ro #tx-del,.ro #ftx [type=submit],.ro #ftx .ck:has(#tx-remember){display:none!important}
+.ro .rw,.ro #importbtn,.ro #addtx,.ro #fab,.ro #addinc,.ro [data-goimp],.ro #addcuo,.ro label[for=pdfup],.ro [data-read],.ro [data-diag],.ro #addfix,.ro [data-fix],.ro [data-ecat],.ro #addcat,.ro #tx-del,.ro #ftx [type=submit],.ro #ftx .ck:has(#tx-remember){display:none!important}
+.crow.pago,.crow.pago>:last-child{grid-column:auto;justify-self:auto}
+.crow.pago{grid-template-columns:auto minmax(0,1fr) auto}
+.pago input{width:24px;height:24px;accent-color:var(--ok)}
+.pago .kw{white-space:normal}
+.pago .m{display:grid;gap:6px;justify-items:end;text-align:right}
+.pago.listo{opacity:.6}
+.pago.listo b{text-decoration:line-through}
