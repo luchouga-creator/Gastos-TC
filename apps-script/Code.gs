@@ -3,7 +3,7 @@
  *
  * Guarda los datos en esta Hoja de cálculo, lee de Gmail (solo lectura) las
  * notificaciones de compra que envía IFTTT y los estados de cuenta de Santander,
- * recibe avisos de compra directo del teléfono (MacroDroid),
+ * las boletas de servicios y los comprobantes de Servipag, recibe avisos de compra directo del teléfono (MacroDroid),
  * y envía alertas por correo cuando una categoría se acerca a su límite.
  *
  * Primera vez: ejecuta la función `instalar` desde el editor (botón ▶) y acepta
@@ -16,9 +16,10 @@ const TABLAS = {
   Fijos: ['id', 'name', 'amount', 'day', 'cat', 'match'],
   Reglas: ['id', 'cat', 'm'],
   Estados: ['id', 'fecha', 'desde', 'hasta', 'proxDesde', 'proxHasta', 'pagarHasta', 'total', 'minimo', 'cupo', 'cupoUsado', 'saldoCuotas', 'vencimientos', 'tarjeta', 'moneda', 'banco', 'msgId', 'filename', 'subject', 'estado', 'nota', 'resumen', 'updated'],
+  Boletas: ['id', 'tipo', 'empresa', 'nombre', 'grupo', 'alias', 'monto', 'fecha', 'vence', 'via', 'mid', 'created'],
   Config: ['id', 'value']
 };
-const NUMEROS = new Set(['amount', 'cuotas', 'cuotaVal', 'defer', 'limit', 'order', 'day', 'total', 'minimo', 'cupo', 'cupoUsado', 'saldoCuotas', 'usd', 'created', 'updated']);
+const NUMEROS = new Set(['amount', 'cuotas', 'cuotaVal', 'defer', 'limit', 'order', 'day', 'total', 'minimo', 'cupo', 'cupoUsado', 'saldoCuotas', 'usd', 'monto', 'created', 'updated']);
 const BOOLEANOS = new Set(['ignore', 'hidden']);
 const JSONS = new Set(['vencimientos', 'resumen']);
 
@@ -186,7 +187,8 @@ function codificar_(v) {
 }
 
 function leer_(nombre) {
-  const sh = hoja_(nombre);
+  const sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(nombre);
+  if (!sh) return []; // la hoja se crea al guardar la primera fila
   const n = sh.getLastRow();
   if (n < 2) return [];
   const h = encabezados_(sh);
@@ -418,8 +420,8 @@ function filasCuenta_(avisos, movs, cats, reglas, fijos) {
   return filas;
 }
 
-/** Texto de un correo, sin etiquetas. El servicio avanzado entrega el cuerpo como bytes (o en base64, según la versión). */
-function textoCorreo_(payload) {
+/** Cuerpo de un correo, con sus etiquetas. El servicio avanzado entrega el cuerpo como bytes (o en base64, según la versión). */
+function htmlCorreo_(payload) {
   const partes = [];
   (function walk(p) {
     if (!p) return;
@@ -431,7 +433,13 @@ function textoCorreo_(payload) {
   const d = p.body.data, blob = Utilities.newBlob(typeof d === 'string' ? Utilities.base64DecodeWebSafe(d) : d);
   let t = blob.getDataAsString('UTF-8');
   if (t.indexOf('\uFFFD') >= 0) t = blob.getDataAsString('ISO-8859-1');
-  return t.replace(/<!--[\s\S]*?-->|<(script|style|head)\b[\s\S]*?<\/\1>/gi, ' ').replace(/<[^>]+>/g, ' ').replace(/&nbsp;|&#160;/gi, ' ').replace(/&amp;/gi, '&')
+  return t;
+}
+const textoCorreo_ = payload => limpiar_(htmlCorreo_(payload));
+
+/** Quita las etiquetas y deja el texto en una sola línea. */
+function limpiar_(t) {
+  return t.replace(/<!--[\s\S]*?-->|<(script|style|head)\b[\s\S]*?<\/\1>/gi, ' ').replace(/<[^>]+>/g, ' ').replace(/&nbsp;|&#160;/gi, ' ').replace(/&#(\d{2,5});/g, (m, n) => String.fromCharCode(Number(n))).replace(/&amp;/gi, '&')
     .replace(/&([aeioun])(?:acute|tilde);/gi, (m, c) => (/tilde/i.test(m) ? { n: 'ñ', N: 'Ñ' } : { a: 'á', e: 'é', i: 'í', o: 'ó', u: 'ú', A: 'Á', E: 'É', I: 'Í', O: 'Ó', U: 'Ú' })[c] || c).replace(/\s+/g, ' ').trim();
 }
 
@@ -508,11 +516,13 @@ function guardarAvisos_(avisos) {
   const compras = [], cuentas = [], bitacora = [];
   avisos.forEach(a => {
     let n = 0;
+    const anotado = new Set(); // el mismo texto viene dos veces en cada aviso (corto y completo)
     trozos_(a.texto).forEach(x => {
       const c = compraDeAviso_(x, usd, null, a.ref), m = c ? null : cuentaDeAviso_(x, usd);
       if (!c && !m) return;
       n++; (c ? compras : cuentas).push(c || m);
-      bitacora.push({ t: a.ref, r: 'ok', x: (c || m).merchant + ' ' + clp_((c || m).amount) });
+      const x2 = (c || m).merchant + ' ' + clp_((c || m).amount), k = x2 + (c || m).time + ((c || m).seg || '');
+      if (!anotado.has(k)) { anotado.add(k); bitacora.push({ t: a.ref, r: 'ok', x: x2 }); }
     });
     // Lo que no se reconoce queda anotado sin sus números (puede ser una clave o un dato de la cuenta).
     if (!n) bitacora.push({ t: a.ref, r: 'no', x: a.texto.replace(/\s+/g, ' ').trim().replace(/\d/g, '#').slice(0, 140) });
@@ -646,12 +656,124 @@ function revisar_(escribir) {
       });
     });
   });
+  // 3) Boletas de servicios y comprobantes de pago. Si algo falla aquí, el resto de la revisión sigue igual.
+  let bol = { filas: [], faltan: 0 };
+  try { bol = filasBoletas_(q); if (escribir) bol.guardar(); } catch (err) { console.error('Boletas: ' + err); }
   if (escribir) {
     if (nuevosEst.length) guardar_('Estados', nuevosEst);
     if (descartados.size > nDesc) props.setProperty('DESCARTADOS', [...descartados].slice(-400).join(','));
     setConfig_('lastSync', String(Date.now()));
   }
-  return { compras: nuevos.filter(x => x.date).length, estados: nuevosEst.length };
+  return { compras: nuevos.filter(x => x.date).length, estados: nuevosEst.length, boletas: bol.filas.length, faltan: bol.faltan };
+}
+
+/* ======================= Boletas y comprobantes ======================= */
+
+/** Empresas conocidas: id, texto que la identifica, nombre y grupo en la sección Consumos. */
+const EMPRESAS = [
+  ['agua', /AGUAS|ESSBIO|ESVAL/, 'Agua', 'casa'], ['luz', /\bENEL\b|CHILECTRA|\bCGE\b/, 'Luz', 'casa'], ['gas', /METROGAS|LIPIGAS|ABASTIBLE|GASCO/, 'Gas', 'casa'],
+  ['comunidad', /GASTO COMUN|COMUNIDAD FELIZ/, 'Gasto común', 'casa'],
+  ['vtr', /\bVTR\b/, 'VTR', 'telefonos'], ['claro', /\bCLARO\b/, 'Claro', 'telefonos'], ['wom', /\bWOM\b/, 'WOM', 'telefonos'], ['movistar', /MOVISTAR/, 'Movistar', 'telefonos'], ['entel', /\bENTEL\b/, 'Entel', 'telefonos'],
+  ['avo', /VESPUCIO ORIENTE|\bAVO1?\b/, 'Vespucio Oriente', 'autopistas'], ['vsur', /VESPUCIO SUR/, 'Vespucio Sur', 'autopistas'], ['vnorte', /VESPUCIO NORTE/, 'Vespucio Norte', 'autopistas'],
+  ['cnorte', /COSTANERA NORTE/, 'Costanera Norte', 'autopistas'], ['maipo', /RUTA DEL MAIPO/, 'Ruta del Maipo', 'autopistas'], ['autopase', /AUTOPASE|AUTOPISTA CENTRAL/, 'Autopase', 'autopistas'], ['rutapass', /RUTAPASS/, 'RutaPass', 'autopistas']
+];
+function empresa_(texto) {
+  const N = normalizar_(texto), e = EMPRESAS.find(x => x[1].test(N));
+  return e ? { empresa: e[0], nombre: e[2], grupo: e[3] } : { empresa: N.toLowerCase().replace(/ /g, '-').slice(0, 40) || 'otra', nombre: String(texto).slice(0, 60), grupo: 'otros' };
+}
+
+/**
+ * Correos que se leen. "asunto" descarta avisos, recordatorios y publicidad del mismo remitente.
+ * "sinMonto": el monto solo viene en el PDF; igual se anota que llegó. "estricto": solo se acepta un monto junto a "total" o "monto".
+ */
+const BOLETAS = [
+  { lee: 'servipag', de: 'contacto@servipag.cl', asunto: /comprobante de pago/i, asuntoQ: 'comprobante' },
+  { lee: 'recibo', e: 'GASTO COMUN', de: 'notificaciones@email.comunidadfeliz.com', asunto: /\]\s*Recibo de pago/i, asuntoQ: 'recibo' },
+  { e: 'GASTO COMUN', de: 'notificaciones@email.comunidadfeliz.com', asunto: /\]\s*Gasto com[uú]n /i, asuntoQ: '"gasto común" -recordatorio', estricto: true },
+  { e: 'AGUAS', de: 'aguasandinasadmin_dte@paperless.cl', asunto: /cuenta electr[oó]nica/i, asuntoQ: 'cuenta' },
+  { e: 'ENEL', de: 'chile.enel.com', asunto: /^(?!.*(suscri|copia|opini|venc|recuerd)).*(boleta|cuenta)/i, asuntoQ: '{boleta cuenta}', estricto: true, sinMonto: true },
+  { e: 'METROGAS', de: 'metrogas', asunto: /^(?!.*(suscri|copia|opini|venc|recuerd|inscri)).*(boleta|cuenta)/i, asuntoQ: '{boleta cuenta}', estricto: true, sinMonto: true },
+  { e: 'MOVISTAR', de: 'movilmovistar@emailmovistar.cl', asunto: /boleta est[aá] disponible/i, asuntoQ: 'boleta' },
+  { e: 'WOM', de: 'no-reply@wom.cl', asunto: /^boleta/i, asuntoQ: 'boleta' },
+  { e: 'VTR', de: 'noreply@emailvtr.cl', asunto: /boleta.*disponible/i, asuntoQ: 'boleta disponible' },
+  { e: 'RUTA DEL MAIPO', de: 'facturaelectronica@e.intervialchile.cl', asunto: /factura/i, asuntoQ: 'factura' },
+  { e: 'RUTAPASS', de: 'rutapass-prod.dbnetcorp.io', asunto: /cuenta de peaje/i, asuntoQ: 'cuenta' },
+  { e: 'AUTOPASE', de: 'tuboleta@acepta.com', asunto: /boleta/i, asuntoQ: 'boleta', texto: /autopase/i },
+  { e: 'VESPUCIO NORTE', de: 'intercambio@cl.bill-y.com', asunto: /vespucio norte/i, asuntoQ: '"vespucio norte"' },
+  { e: 'VESPUCIO SUR', de: 'comprobantes@info.vespuciosur.cl', asunto: /env[ií]o de boleta/i, asuntoQ: 'boleta', sinMonto: true },
+  { e: 'COSTANERA NORTE', de: 'comprobantes@info.cnorte.cl', asunto: /env[ií]o de boleta/i, asuntoQ: 'boleta', sinMonto: true },
+  { e: 'COSTANERA NORTE', de: 'aviso@cnorte.cl', asunto: /pr[oó]xima a vencer/i, asuntoQ: 'vencer' }
+];
+const BOL_VER = '1'; // al agregar empresas se sube, para volver a revisar el historial
+
+const MESES_ = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
+/** Primera fecha que aparece después de "clave": 30-12-2026, 30/12/2026, 21-dic-2026, 30 de Diciembre de 2026 o 30 - Noviembre - 2026. */
+function fechaTras_(texto, clave) {
+  const m = new RegExp('(?:' + clave + ')[^0-9]{0,40}?(\\d{1,2})\\s*(?:[-/]|de)\\s*(\\d{1,2}|[a-zñ]{3,10})\\.?\\s*(?:[-/]|del?)\\s*(20\\d{2})', 'i').exec(texto);
+  if (!m) return '';
+  const mes = /^\d/.test(m[2]) ? Number(m[2]) : MESES_.indexOf(m[2].slice(0, 3).toLowerCase()) + 1;
+  return mes >= 1 && mes <= 12 && Number(m[1]) <= 31 ? `${m[3]}-${pad_(mes)}-${pad_(Number(m[1]))}` : '';
+}
+const monto_ = v => Number(String(v || '').replace(/,\d{1,2}$/, '').replace(/\D/g, '')) || 0;
+
+/** Monto y vencimiento de una boleta, desde el texto del correo. */
+function leerBoleta_(texto, estricto) {
+  const m = /(?:total|monto) a pagar\s*:?\s*\$*\s*(\d[\d.]*)/i.exec(texto) || /total\s*:?\s*\$+\s*(\d[\d.]*)/i.exec(texto) || (estricto ? null : /\$+\s*(\d[\d.]*)/.exec(texto));
+  return { monto: m ? monto_(m[1]) : 0, hay: !!m, vence: fechaTras_(texto, 'vencimiento|vence(?: el)?|antes del|pagar hasta(?: el)?') };
+}
+
+/** Detalle de un comprobante de Servipag: una fila por cuenta pagada. No se guarda el identificador (suele ser el RUT o un teléfono). */
+function leerServipag_(html) {
+  const corte = html.search(/Detalle de pago/i);
+  if (corte < 0) return [];
+  const f = /(\d{2})\/(\d{2})\/(20\d{2})/.exec(limpiar_(html.slice(0, corte)));
+  if (!f) return [];
+  const filas = [];
+  html.slice(corte).split(/<tr\b/i).forEach(tr => {
+    const c = (tr.match(/<td\b[^>]*>[\s\S]*?<\/td>/gi) || []).map(limpiar_);
+    if (c.length < 5 || !/^\$/.test(c[3]) || !monto_(c[3])) return;
+    filas.push(Object.assign(empresa_(c[0]), { alias: c[1].replace(/\d{6,}[-\dkK]*/g, '').trim().slice(0, 40), monto: monto_(c[3]), fecha: `${f[3]}-${f[2]}-${f[1]}` }));
+  });
+  return filas;
+}
+
+/** Boletas y pagos nuevos del correo. La primera vez trae el historial por partes (hasta 60 correos por vuelta). */
+function filasBoletas_(q) {
+  const props = PropertiesService.getScriptProperties(), todo = props.getProperty('BOL_HIST') !== BOL_VER;
+  const ya = leer_('Boletas'), mids = new Set(ya.map(b => b.mid)), vistos = new Set(String(props.getProperty('BOL_VISTOS') || '').split(',').filter(Boolean));
+  const clave = b => [b.empresa, b.alias || '', b.monto, b.vence || b.fecha].join('|'), claves = new Set(ya.filter(b => b.tipo === 'boleta').map(clave));
+  const filas = [], nVistos = vistos.size;
+  let abiertos = 0, faltan = 0;
+  BOLETAS.forEach(s => {
+    const desde = todo ? (s.lee ? 'after:2025/01/01' : 'newer_than:400d') : q;
+    listarMensajes_('from:' + s.de + ' subject:(' + s.asuntoQ + ') ' + desde, 500).forEach(id => {
+      if (mids.has(id) || vistos.has(id)) return;
+      if (abiertos >= 60) { faltan++; return; }
+      abiertos++;
+      const msg = correo_(id, 'full'), html = htmlCorreo_(msg.payload), texto = limpiar_(html);
+      const asunto = ((msg.payload.headers || []).find(h => /^subject$/i.test(h.name)) || {}).value || '';
+      const fecha = Utilities.formatDate(new Date(Number(msg.internalDate)), 'America/Santiago', 'yyyy-MM-dd');
+      const alias = s.e === 'GASTO COMUN' ? ((/\[([^\]]+)\]/.exec(asunto) || [])[1] || '').slice(0, 40) : '';
+      const nuevas = [];
+      if (!s.asunto.test(asunto) || (s.texto && !s.texto.test(texto))) { /* otro correo del mismo remitente */ }
+      else if (s.lee === 'servipag') leerServipag_(html).forEach((p, i) => nuevas.push(Object.assign(p, { id: 'p' + id + '_' + i, tipo: 'pago', via: 'servipag' })));
+      else if (s.lee === 'recibo') {
+        const m = /Monto\s*:?\s*\$\s*(\d[\d.]*)/i.exec(texto) || /Total pagado\s*:?\s*\$\s*(\d[\d.]*)/i.exec(texto);
+        if (m) nuevas.push(Object.assign(empresa_(s.e), { id: 'p' + id, tipo: 'pago', alias: alias, monto: monto_(m[1]), fecha: fechaTras_(texto, 'Fecha de pago') || fecha }));
+      } else {
+        const b = leerBoleta_(texto, s.estricto), fila = Object.assign(empresa_(s.e), { id: 'b' + id, tipo: 'boleta', alias: alias, monto: b.monto, fecha: fecha, vence: b.vence });
+        // Sin monto en el texto se anota solo si trae el PDF; con total $0 no hay nada que pagar.
+        if ((b.monto || (!b.hay && s.sinMonto && partesPdf_(msg.payload).length)) && !claves.has(clave(fila))) { claves.add(clave(fila)); nuevas.push(fila); }
+      }
+      if (!nuevas.length) vistos.add(id);
+      nuevas.forEach(b => filas.push(Object.assign(b, { mid: id, created: Date.now() })));
+    });
+  });
+  return { filas: filas, faltan: faltan, guardar: () => {
+    if (filas.length) guardar_('Boletas', filas);
+    if (vistos.size > nVistos) props.setProperty('BOL_VISTOS', [...vistos].slice(-400).join(','));
+    if (todo && !faltan) props.setProperty('BOL_HIST', BOL_VER);
+  } };
 }
 
 /** Bancos cuyos estados de cuenta llegan por correo con el PDF adjunto. */

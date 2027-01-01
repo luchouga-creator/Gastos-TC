@@ -32,7 +32,7 @@ const LS = {
 function toast(t) { const e = $('#toast'); e.textContent = t; e.style.display = 'block'; clearTimeout(toast.h); toast.h = setTimeout(() => e.style.display = 'none', 4200); }
 
 /* ---------- estado ---------- */
-const S = { all: new Map(), cats: new Map(), fixed: new Map(), rules: new Map(), estados: new Map(), cfg: {},
+const S = { all: new Map(), cats: new Map(), fixed: new Map(), rules: new Map(), estados: new Map(), boletas: new Map(), cfg: {},
   tried: new Set(), cyc: null, view: 'resumen', q: '', fcat: '', loaded: false, editTx: null, editCat: null, editFix: null, catColor: COLORS[0], busy: false, reading: '' };
 let API = LS.get('api', null);
 let OUT = LS.get('outbox', []);
@@ -40,11 +40,11 @@ let OUT = LS.get('outbox', []);
 let RO = false;
 function setRO(v) { RO = !!v; LS.set('ro', RO); document.body.classList.toggle('ro', RO); if (RO && OUT.length) { OUT = []; LS.del('outbox'); } }
 setRO(LS.get('ro', false));
-const TBL = () => ({ Movimientos: S.all, Categorias: S.cats, Fijos: S.fixed, Reglas: S.rules, Estados: S.estados });
+const TBL = () => ({ Movimientos: S.all, Categorias: S.cats, Fijos: S.fixed, Reglas: S.rules, Estados: S.estados, Boletas: S.boletas });
 
 function applyData(d) {
   const m = arr => new Map((arr || []).map(r => [r.id, r]));
-  S.all = m(d.Movimientos); S.cats = m(d.Categorias); S.fixed = m(d.Fijos); S.rules = m(d.Reglas); S.estados = m(d.Estados);
+  S.all = m(d.Movimientos); S.cats = m(d.Categorias); S.fixed = m(d.Fijos); S.rules = m(d.Reglas); S.estados = m(d.Estados); S.boletas = m(d.Boletas);
   S.cfg = Object.fromEntries((d.Config || []).map(r => [r.id, r.value]));
   OUT.forEach(localApply);
   S.loaded = true;
@@ -52,7 +52,7 @@ function applyData(d) {
 }
 function snapshot() {
   const v = m => [...m.values()];
-  return { Movimientos: v(S.all), Categorias: v(S.cats), Fijos: v(S.fixed), Reglas: v(S.rules), Estados: v(S.estados), Config: Object.entries(S.cfg).map(([id, value]) => ({ id, value })) };
+  return { Movimientos: v(S.all), Categorias: v(S.cats), Fijos: v(S.fixed), Reglas: v(S.rules), Estados: v(S.estados), Boletas: v(S.boletas), Config: Object.entries(S.cfg).map(([id, value]) => ({ id, value })) };
 }
 const cacheNow = () => LS.set('cache', snapshot());
 
@@ -301,7 +301,14 @@ function calc(ci) {
   for (const f of S.fixed.values()) {
     const p = pagado(f, DC);
     if (p.ok || (p.sum && M[f.id])) { fixedPaid.add(f.id); continue; }
-    if (tocaEl(f, ci) && !compFijo(f) && +f.amount > p.sum) pending.push(Object.assign({}, f, { amount: +f.amount - p.sum }));
+    if (!tocaEl(f, ci) || compFijo(f)) continue;
+    const b = ci == cycleOf(today()) ? conBoletas(f, ci, p) : {}, falta = b.fuera || b.ok ? 0 : b.monto ?? +f.amount - p.sum;
+    if (falta > 0) pending.push(Object.assign({}, f, { amount: falta }));
+  }
+  if (ci == cycleOf(today())) {
+    for (const b of boletasDe(ci)) if (b.monto && !b.pago && !b.marca) pending.push({ id: 'bo:' + b.id, name: b.nombre, amount: b.monto, cat: 'basicos' });
+    // Pagado en Servipag según el correo, pero el cargo aún no aparece en la cuenta.
+    for (const c of boletas().comp) if (c.fecha >= masDias(today(), -6) && cycleOf(c.fecha) == ci && !tx.some(t => t.tipo != 'ingreso' && +t.amount === c.total && t.date >= masDias(c.fecha, -1) && t.date <= masDias(c.fecha, 5))) pending.push({ id: 'sp:' + c.L[0].mid, name: 'Servipag', amount: c.total, cat: 'basicos' });
   }
   const pendSum = pending.reduce((a, f) => a + (+f.amount || 0), 0);
   const budget = [...S.cats.values()].reduce((a, c) => a + (+c.limit || 0), 0);
@@ -318,7 +325,7 @@ function render() {
   if (!API) { show('setup'); return; }
   // Sigue al ciclo de hoy (los cierres reales llegan después de conectar) hasta que se elige otro con las flechas.
   if (S.cyc == null || !S.cycSel) S.cyc = cycleOf(today());
-  COMP.clear();
+  COMP.clear(); BOL = null;
   const ci = S.cyc, C = calc(ci);
   $('#clabel').textContent = cycName(ci);
   renderBanner();
@@ -328,6 +335,7 @@ function render() {
   if (S.view == 'cuotas') renderCuotas(ci);
   if (S.view == 'estados') renderEstados();
   if (S.view == 'fijos') renderFijos();
+  if (S.view == 'consumos') renderConsumos(ci);
   if (S.view == 'ajustes') renderAjustes();
 }
 
@@ -459,6 +467,8 @@ function txRow(t, ci) {
   if (t.src == 'estado') bits.push('<span class="chip">Estado de cuenta</span>');
   if (t.ignore && t.src == 'cuenta') bits.push('<span class="chip">No se cuenta</span>');
   const rc = compOf(ci).red.get(t.id);
+  const sp = inc || !S.boletas.size ? null : detServipag(t);
+  if (sp) bits.push(`<span class="chip">Ver ${sp.L.length} cuenta${sp.L.length == 1 ? '' : 's'}</span>`);
   if (rc) bits.push(`<span class="chip">${inc ? 'Compensa gastos' : 'Compensado ' + fmt(rc)}</span>`);
   if (t.note) bits.push(esc(t.note));
   const ini = (t.merchant || '?').replace(/[^A-Za-zÁÉÍÓÚÑ]/g, '').slice(0, 2).toUpperCase() || '$';
@@ -530,6 +540,119 @@ function renderEstados() {
   }).join('') : `<div class="empty"><h3>Aún no hay estados de cuenta</h3><p>Pulsa Sincronizar: el servidor los busca en tu Gmail. También puedes subir un PDF.</p></div>`;
 }
 
+/* ---------- boletas y consumos ----------
+   El servidor lee del correo las boletas (lo que hay que pagar) y los comprobantes de Servipag (qué cuentas incluye cada pago).
+   Nada de esto suma al gasto: el gasto es siempre el movimiento del banco o la tarjeta. */
+let BOL = null;
+const RX_EMP = { agua: /\bAGUAS?\b/, luz: /\bLUZ\b|\bENEL\b/, gas: /METROGAS|\bGAS\b/ }, esDe = (m, b) => RX_EMP[b.empresa] ? RX_EMP[b.empresa].test(norm(m)) : hasWords(m, b.nombre);
+const masDias = (s, n) => { const d = pd(s); d.setDate(d.getDate() + n); return ds(d); };
+/** Boletas y pagos del correo, con cada boleta cruzada con su pago. */
+function boletas() {
+  if (BOL) return BOL;
+  const all = [...S.boletas.values()].filter(b => b.fecha && b.empresa), pagos = all.filter(b => b.tipo == 'pago').sort((a, b) => a.fecha.localeCompare(b.fecha));
+  let L = all.filter(b => b.tipo == 'boleta').sort((a, b) => a.fecha.localeCompare(b.fecha)).map(b => Object.assign({}, b, { monto: +b.monto || 0, due: b.vence || masDias(b.fecha, 18) }));
+  // La boleta que llegó sin monto se reemplaza por el aviso posterior que sí lo trae. Un gasto común del que nunca llega el monto (lo paga otro) no se lista.
+  L = L.filter(b => b.monto || !L.some(x => x.monto && x.empresa == b.empresa && x.fecha >= b.fecha && x.fecha <= masDias(b.fecha, 30)));
+  const alias = {}; for (const p of pagos) if (p.fecha >= masDias(today(), -365)) (alias[p.empresa] ||= new Set()).add(p.alias || '');
+  const usados = new Set(), cerca = (b, f) => f >= b.fecha && f <= masDias(b.due, 60), mia = (b, p) => p.empresa == b.empresa && (b.empresa != 'comunidad' || (p.alias || '') == (b.alias || '')) && !usados.has(p.id) && cerca(b, p.fecha);
+  for (const b of L) { const p = pagos.find(p => b.monto && +p.monto === b.monto && mia(b, p)); if (p) { usados.add(p.id); b.pago = p; } }
+  // Un pago mayor puede incluir saldo anterior o intereses; con varias líneas en la misma empresa solo vale el monto exacto.
+  for (const b of L) if (!b.pago) { const p = (b.empresa == 'comunidad' || !alias[b.empresa] || alias[b.empresa].size < 2) && pagos.find(p => +p.monto >= b.monto * .98 && mia(b, p)); if (p) { usados.add(p.id); b.pago = p; } }
+  // Pagada por otro medio: un cargo en tus cuentas por el mismo monto que nombra a la empresa o a un portal de pagos.
+  const mov = live().filter(t => t.tipo != 'ingreso'), tomados = new Set();
+  for (const b of L) if (!b.pago && b.monto) {
+    // La administración suma un cargo por pagar en línea: el cargo en la cuenta puede ser algo mayor que el gasto común.
+    const gc = t => b.empresa == 'comunidad' && /COMUNIDAD|GASTOS? COMUN/.test(norm(t.merchant)) && +t.amount >= b.monto && +t.amount <= b.monto * 1.06;
+    const t = mov.find(t => (+t.amount === b.monto || gc(t)) && !tomados.has(t.id) && cerca(b, t.date) && (esDe(t.merchant, b) || /SERVIPAG|WEBPAY|KHIPU|UNIRED|SENCILLITO|AUTOPISTA|COMUNIDAD|PAGO|TAG/.test(norm(t.merchant))));
+    if (t) { tomados.add(t.id); b.pago = { fecha: t.date, cta: true }; }
+  }
+  for (const b of L) b.marca = +marcas(cycleOf(b.due))['bo:' + b.id] || 0;
+  // Comprobantes completos de Servipag, para reconocer el cargo en la cuenta.
+  const comp = new Map(); for (const p of pagos) if (p.via == 'servipag') { if (!comp.has(p.mid)) comp.set(p.mid, { fecha: p.fecha, total: 0, L: [] }); const c = comp.get(p.mid); c.total += +p.monto || 0; c.L.push(p); }
+  return BOL = { L, pagos, comp: [...comp.values()] };
+}
+/** Boletas que se muestran en los pagos de un ciclo: las que vencen en él y, en el actual, las atrasadas de hasta 45 días. */
+function boletasDe(ci) {
+  const cur = cycleOf(today()), ini = ds(cycRange(ci).start);
+  return boletas().L.filter(b => { const i = cycleOf(b.due), ok = b.pago || b.marca; return i == ci ? ci >= cur || ok : ci == cur && i < ci && !ok && b.due >= masDias(today(), -45) && b.due < ini; });
+}
+/** Lo que cubre un comprobante de Servipag que pagó este movimiento (mismo total, el banco puede fecharlo unos días después). */
+function detServipag(t) {
+  if (t.tipo == 'ingreso' || ncuo(t) > 1) return null;
+  const C = boletas().comp.filter(c => c.total === +t.amount && t.date >= masDias(c.fecha, -1) && t.date <= masDias(c.fecha, 5));
+  return C.find(c => c.L.length > 1) || (/SERVIPAG/.test(norm(t.merchant)) && C[0]) || null;
+}
+/** Un pago de la lista que ya está representado por boletas: se quita (gasto común, una empresa) o se rebaja (el total estimado de Servipag). */
+function conBoletas(f, ci, p) {
+  const B = boletasDe(ci), k = (f.name || '') + ' ' + (f.match || ''), N = norm(k);
+  if (/SERVIPAG/.test(N)) {
+    const pag = Math.max(p.sum, boletas().pagos.filter(x => x.via == 'servipag' && cycleOf(x.fecha) == ci).reduce((a, x) => a + (+x.monto || 0), 0));
+    if (p.ok || pag >= .8 * +f.amount) return { ok: true };
+    const pend = B.filter(b => !b.pago && !b.marca && b.empresa != 'comunidad').reduce((a, b) => a + b.monto, 0), queda = Math.round(+f.amount - pag - pend);
+    return pend || pag > p.sum ? (queda < .1 * +f.amount ? { fuera: true } : { monto: queda }) : {};
+  }
+  return B.some(b => b.monto && (b.empresa == 'comunidad' ? /COMUNIDAD|GASTOS? COMUN/.test(N) : esDe(k, b))) ? { fuera: true } : {};
+}
+const nomBol = b => b.nombre + (b.alias && b.empresa == 'comunidad' ? ' · ' + b.alias : '');
+
+const GRUPOS = [['casa', 'Casa'], ['telefonos', 'Teléfonos e internet'], ['autopistas', 'Autopistas'], ['otros', 'Otros pagos en Servipag']];
+/** Una serie por cuenta: lo pagado en cada ciclo y, aparte, lo que falta pagar. */
+function series(ci) {
+  const { L, pagos } = boletas(), M = new Map(), cur = cycleOf(today());
+  // Un gasto común del que solo llegan recibos (sin boleta con monto) lo paga otra persona: no es un consumo tuyo.
+  const mios = new Set(L.filter(b => b.empresa == 'comunidad' && b.monto).map(b => b.alias || ''));
+  const AL = {}; for (const b of pagos) if (b.alias && (b.empresa != 'comunidad' || mios.has(b.alias))) (AL[b.empresa] ||= new Set()).add(b.alias);
+  const varias = e => AL[e] && AL[e].size > 1;
+  const de = b => { const k = b.empresa + (varias(b.empresa) ? '|' + (b.alias || '') : ''); if (!M.has(k)) M.set(k, { k, grupo: b.grupo || 'otros', name: b.nombre + (varias(b.empresa) && b.alias ? ' · ' + b.alias : ''), v: {}, n: {}, pend: {} }); return M.get(k); };
+  const con = new Set(pagos.map(p => p.empresa));
+  for (const p of pagos) { if (p.empresa == 'comunidad' && !mios.has(p.alias || '')) continue; const s = de(p), i = cycleOf(p.fecha); s.v[i] = (s.v[i] || 0) + (+p.monto || 0); s.n[i] = (s.n[i] || 0) + 1; }
+  for (const b of L) {
+    if (!b.monto) continue;
+    const i = cycleOf(b.due);
+    // Empresa que no pasa por Servipag: vale la boleta. Las demás ya están contadas en su pago.
+    if (!con.has(b.empresa) && (b.pago || b.marca || i < cur - 1)) { const s = de(b); s.v[i] = (s.v[i] || 0) + b.monto; s.n[i] = (s.n[i] || 0) + 1; }
+    else if (!b.pago && b.due >= masDias(today(), -45)) {
+      // Con varias líneas en la misma empresa, la boleta es de la que pagó un monto más parecido la última vez.
+      const c = varias(b.empresa) ? pagos.filter(p => p.empresa == b.empresa).slice(-6).sort((x, y) => Math.abs(x.monto - b.monto) - Math.abs(y.monto - b.monto))[0] : b;
+      const s = de(Object.assign({}, b, { alias: c.alias })), j = Math.max(i, cur); s.pend[j] = (s.pend[j] || 0) + b.monto;
+    }
+  }
+  return [...M.values()].filter(s => { for (let i = ci - 12; i <= ci; i++) if (s.v[i] || s.pend[i]) return true; return false; }).map(s => {
+    const first = Math.min(...Object.keys(s.v).concat(Object.keys(s.pend)).map(Number)), a = Math.max(first, ci - 6);
+    let t = 0; for (let i = a; i < ci; i++) t += s.v[i] || 0;
+    const prev = []; for (let i = a; i < ci; i++) if (s.v[i]) prev.push(s.v[i] / s.n[i]);
+    const now = (s.v[ci] || 0) + (s.pend[ci] || 0), tip = prev.length ? prev.reduce((x, y) => x + y, 0) / prev.length : 0;
+    return Object.assign(s, { now, prom: ci > a ? t / (ci - a) : 0, sube: prev.length >= 3 && (s.n[ci] || 0) + (s.pend[ci] ? 1 : 0) == 1 && now > tip * 1.3 && now - tip > 4000 ? now - tip : 0, tip });
+  });
+}
+/** Columnas de 13 ciclos. Al tocar o pasar por una, su mes y monto aparecen arriba. */
+function columnas(val, pend, ci, chica) {
+  const I = []; for (let i = ci - 12; i <= ci; i++) I.push([i, val(i), pend(i)]);
+  const m = Math.max(1, ...I.map(x => x[1] + x[2])), txt = ([i, v, p]) => `${cycName(i)}: ${fmt(v + p)}` + (p ? ` (${fmt(p)} por pagar)` : '');
+  return `<div class="colbox"><p class="rd sub" aria-live="polite">${esc(txt(I[12]))}</p><div class="cols${chica ? ' chica' : ''}">${I.map((x, n) => `<button type="button" class="col${n == 12 ? ' on' : ''}" data-rd="${esc(txt(x))}" aria-label="${esc(txt(x))}"><span class="cb">${x[2] ? `<i class="pe" style="height:${x[2] / m * 100}%"></i>` : ''}${x[1] ? `<i style="height:${x[1] / m * 100}%"></i>` : ''}</span><small>${chica && n % 3 ? '' : MES[x[0] % 12]}</small></button>`).join('')}</div></div>`;
+}
+function renderConsumos(ci) {
+  const A = series(ci), R = $('#consumos');
+  $('#cons-t').textContent = 'Consumos de ' + cycName(ci).toLowerCase();
+  if (!A.length) { $('#cons-g').innerHTML = ''; $('#cons-tab').innerHTML = ''; R.innerHTML = `<div class="empty"><h3>Aún no hay consumos</h3><p>Salen de las boletas y de los comprobantes de Servipag que llegan a tu Gmail. Toca Sincronizar: la primera vez el historial se lee por partes.</p></div>`; return; }
+  const sum = (i, k) => A.reduce((a, s) => a + (s[k][i] || 0), 0), now = A.reduce((a, s) => a + s.now, 0), pend = sum(ci, 'pend');
+  let n = 0, t = 0; for (let i = ci - 6; i < ci; i++) { const v = sum(i, 'v'); if (v) { n++; t += v; } }
+  const prom = n ? t / n : 0, ano = sum(ci - 12, 'v'), dif = (a, b) => b ? `${a >= b ? '+' : '−'}${Math.round(Math.abs(a - b) / b * 100)}%` : '—', cur = ci == cycleOf(today());
+  R.innerHTML = `<div class="sub">${cur ? 'Lo que llevas, con las boletas por pagar' : 'Total del ciclo'}</div><div class="big">${fmt(now)}</div>` +
+    `<div class="kpis" style="margin:12px 0">${[['Promedio de 6 meses', fmt(prom)], ['Mismo mes del año pasado', ano ? fmt(ano) : '—'], ['Por pagar', fmt(pend)], [cur ? 'Contra el promedio, hasta hoy' : 'Contra el promedio', dif(now, prom)]].map(([a, b]) => `<div class="kpi"><span>${a}</span><b>${b}</b></div>`).join('')}</div>` +
+    A.filter(s => s.sube).sort((a, b) => b.sube - a.sube).map(s => `<div class="note warn" style="margin-bottom:8px"><b>${esc(s.name)} subió:</b> ${fmt(s.now)}, ${fmt(s.sube)} más que lo habitual (${fmt(s.tip)}).</div>`).join('') +
+    columnas(i => sum(i, 'v'), i => sum(i, 'pend'), ci) + `<p class="sub" style="margin-top:8px">Barra rayada: boletas que faltan por pagar. Estos montos ya están dentro del pago en tu cuenta o tarjeta: no se suman otra vez a tus gastos.</p>`;
+  $('#cons-g').innerHTML = GRUPOS.map(([g, n]) => {
+    const L = A.filter(s => s.grupo == g).sort((a, b) => b.prom - a.prom || b.now - a.now); if (!L.length) return '';
+    return `<div class="card"><div class="head"><h2>${n}</h2><b>${fmt(L.reduce((a, s) => a + s.now, 0))}</b></div>` + L.map(s => {
+      const a = s.v[ci - 12], bits = [s.prom ? 'promedio ' + fmt(s.prom) : '', a ? `hace un año ${fmt(a)}` : '', s.n[ci] > 1 ? `${s.n[ci]} pagos en este ciclo` : ''].filter(Boolean).join(' · ');
+      return `<div class="cons"><div class="ch"><b>${esc(s.name)}</b><b>${s.now ? fmt(s.now) : 'Sin pagos aún'}</b></div><p class="sub">${esc(bits)}</p>${columnas(i => s.v[i] || 0, i => s.pend[i] || 0, ci, true)}</div>`;
+    }).join('') + '</div>';
+  }).join('');
+  const I = []; for (let i = ci; i >= ci - 12; i--) I.push(i);
+  $('#cons-tab').innerHTML = `<table class="tabla"><thead><tr><th>Cuenta</th>${I.map(i => `<th>${cycShort(i)}</th>`).join('')}</tr></thead><tbody>${A.map(s => `<tr><th>${esc(s.name)}</th>${I.map(i => { const v = (s.v[i] || 0) + (s.pend[i] || 0); return `<td>${v ? fmt(v) : '—'}</td>`; }).join('')}</tr>`).join('')}</tbody></table>`;
+}
+
 /* ---------- pagos del ciclo ----------
    Checklist: las tarjetas salen de los estados de cuenta (monto y vencimiento) y el resto, de los gastos fijos. Se marca solo lo que
    ya aparece pagado en las cuentas; lo demás se marca a mano y queda en Config (pagos_AAAA-MM). */
@@ -553,7 +676,7 @@ const delCiclo = ci => live().filter(t => t.tipo != 'ingreso' && base(t) == ci);
 function listaPagos(ci) {
   const M = marcas(ci), cur = cycleOf(today()), out = [], porTarjeta = new Map();
   for (const e of S.estados.values()) {
-    if (e.estado != 'procesado' || e.tipo == 'cuenta' || !e.pagarHasta) continue;
+    if (e.tipo == 'cuenta' || !e.pagarHasta || (e.estado != 'procesado' && !(+e.total > 0))) continue; // uno ya leído que espera volver a leerse sigue valiendo
     const k = [e.banco || 'santander', e.tarjeta, e.moneda || 'CLP'].join('|'); if (!porTarjeta.has(k)) porTarjeta.set(k, []); porTarjeta.get(k).push(e);
   }
   const egr = visible().filter(t => t.src == 'cuenta' && t.tipo != 'ingreso');
@@ -576,9 +699,13 @@ function listaPagos(ci) {
     const due = tocaEl(f, ci); if (!due) continue;
     const p = pagado(f, L), c = compFijo(f);
     if (ci < cur && !p.ok && !M[f.id]) continue; // en un ciclo cerrado solo se muestra lo que se pagó
-    out.push({ key: f.id, fix: f.id, name: f.name, due, amount: +f.amount || 0, auto: !!f.auto, parcial: !p.ok && p.sum, hecho: p.ok ? p.date : '', comp: c ? c.i : '' });
+    const b = conBoletas(f, ci, p);
+    if (b.fuera) continue; // ya están sus boletas en la lista
+    out.push({ key: f.id, fix: f.id, name: f.name, due, amount: b.monto ?? (+f.amount || 0), resto: b.monto != null && !M[f.id], correo: !!b.ok && !p.ok, auto: !!f.auto, parcial: !p.ok && b.monto == null && p.sum, hecho: p.ok ? p.date : '', comp: c ? c.i : '' });
   }
-  return out.map(x => Object.assign(x, { marca: M[x.key] || 0, listo: !!(x.hecho || M[x.key]) })).sort((a, b) => a.listo - b.listo || a.due.localeCompare(b.due) || b.amount - a.amount);
+  for (const b of boletasDe(ci)) out.push({ key: 'bo:' + b.id, name: nomBol(b), due: b.due, real: !!b.vence, boleta: true, amount: b.monto || (b.pago && +b.pago.monto) || 0, marca: b.marca, hecho: b.pago ? b.pago.fecha : '', correo: !!(b.pago && !b.pago.cta),
+    otra: !b.pago && boletas().L.some(x => x.empresa == b.empresa && x.alias == b.alias && x.fecha > b.fecha) });
+  return out.map(x => Object.assign(x, { marca: x.marca || M[x.key] || 0, listo: !!(x.hecho || x.marca || M[x.key] || x.correo) })).sort((a, b) => a.listo - b.listo || a.due.localeCompare(b.due) || b.amount - a.amount);
 }
 const cuando = d => { const n = dd(pd(today()), pd(d)); return n == 0 ? 'hoy' : n == 1 ? 'mañana' : n > 1 ? `en ${n} días` : ''; };
 function renderFijos() {
@@ -588,10 +715,10 @@ function renderFijos() {
   $('#pagos-p').style.width = L.length ? (L.length - F.length) / L.length * 100 + '%' : '0';
   $('#fixlist').innerHTML = L.map(x => {
     const venc = !x.listo && x.due < today();
-    const det = x.hecho ? `Pagado el ${fd(pd(x.hecho))}, según tu cuenta` : x.marca ? `Marcado por ti el ${fd(new Date(+x.marca))}`
-      : (x.real ? (venc ? 'Venció el ' : 'Vence el ') : x.falta ? 'Vence cerca del ' : x.auto ? (venc ? 'Se descontaba solo el ' : 'Se descuenta solo el ') : venc ? 'Tocaba el ' : 'Toca el ') + fd(pd(x.due)) + (cuando(x.due) ? ' · ' + cuando(x.due) : '');
-    const mas = [x.falta && !x.listo ? 'Aún no llega su estado de cuenta: revisa el monto en el banco' : '', x.parcial && !x.listo ? `Ya pagaste ${fmt(x.parcial)}` : '', x.comp ? 'Lo devuelve ' + x.comp : ''].filter(Boolean).join(' · ');
-    return `<div class="crow pago${x.listo ? ' listo' : ''}"><input type="checkbox" data-pago="${esc(x.key)}" aria-label="${esc(x.name)} pagado"${x.listo ? ' checked' : ''}${x.hecho || RO ? ' disabled' : ''}><span><b>${esc(x.name)}</b>${x.sub ? ` <span class="sub">${esc(x.sub)}</span>` : ''}<div class="kw"${venc && x.real ? ' style="color:var(--bad)"' : ''}>${esc(det)}</div>${mas ? `<div class="kw">${esc(mas)}</div>` : ''}</span><span class="m"><b>${x.falta ? 'Por ver' : x.txt ? x.txt : x.amount ? fmt(x.amount) : 'Por ver'}</b>${x.fix ? `<button class="btn sm" data-fix="${esc(x.fix)}">Editar</button>` : ''}</span></div>`;
+    const det = x.hecho ? `Pagado el ${fd(pd(x.hecho))}, según ${x.correo ? 'el correo' : 'tu cuenta'}` : x.correo ? 'Pagado, según los comprobantes de Servipag' : x.marca ? `Marcado por ti el ${fd(new Date(+x.marca))}`
+      : (x.real ? (venc ? 'Venció el ' : 'Vence el ') : x.falta || x.boleta ? 'Vence cerca del ' : x.auto ? (venc ? 'Se descontaba solo el ' : 'Se descuenta solo el ') : venc ? 'Tocaba el ' : 'Toca el ') + fd(pd(x.due)) + (cuando(x.due) ? ' · ' + cuando(x.due) : '');
+    const mas = [x.falta && !x.listo ? 'Aún no llega su estado de cuenta: revisa el monto en el banco' : '', x.parcial && !x.listo ? `Ya pagaste ${fmt(x.parcial)}` : '', x.comp ? 'Lo devuelve ' + x.comp : '', x.resto ? 'Estimado de las cuentas que aún no tienen boleta' : '', x.boleta && !x.listo && !x.amount ? 'Llegó la boleta: el monto está en el PDF del correo' : '', x.boleta && !x.listo && !x.real && x.amount ? 'El vencimiento exacto está en la boleta' : '', x.otra ? 'Llegó una boleta más nueva: revisa si ya incluye esta' : ''].filter(Boolean).join(' · ');
+    return `<div class="crow pago${x.listo ? ' listo' : ''}"><input type="checkbox" data-pago="${esc(x.key)}" aria-label="${esc(x.name)} pagado"${x.listo ? ' checked' : ''}${x.hecho || (x.correo && !x.marca) || RO ? ' disabled' : ''}><span><b>${esc(x.name)}</b>${x.sub ? ` <span class="sub">${esc(x.sub)}</span>` : ''}<div class="kw"${venc && x.real ? ' style="color:var(--bad)"' : ''}>${esc(det)}</div>${mas ? `<div class="kw">${esc(mas)}</div>` : ''}</span><span class="m"><b>${x.falta ? 'Por ver' : x.txt ? x.txt : x.amount ? fmt(x.amount) : 'Por ver'}</b>${x.fix ? `<button class="btn sm" data-fix="${esc(x.fix)}">Editar</button>` : ''}</span></div>`;
   }).join('') || `<div class="empty"><h3>Nada por pagar todavía</h3><p>Las tarjetas aparecen solas cuando llega su estado de cuenta. Agrega tus cuentas de cada mes para no olvidar ninguna.</p></div>`;
   const otros = [...S.fixed.values()].filter(f => !tocaEl(f, ci));
   $('#pagos-o').innerHTML = otros.length ? `<p class="sub" style="margin:14px 0 6px">No tocan en este ciclo</p>` + otros.map(f => `<div class="crow" style="grid-template-columns:minmax(0,1fr) auto;margin-top:6px"><span><b>${esc(f.name)}</b><div class="kw">${esc(String(f.meses).split(',').map(m => MESL[m - 1]).join(', '))}</div></span><button class="btn sm" data-fix="${esc(f.id)}">Editar</button></div>`).join('') : '';
@@ -787,6 +914,8 @@ function openTx(t, preset) {
   $('#tx-del').style.display = t ? '' : 'none'; $('#tx-del').dataset.ask = ''; $('#tx-del').textContent = 'Eliminar';
   const src = { ifttt: 'Importado desde la notificación de Santander', estado: 'Importado desde el estado de cuenta', manual: 'Ingresado a mano', pegado: 'Importado desde los movimientos copiados del banco', cuenta: 'Importado desde la cartola de la cuenta' };
   $('#tx-info').textContent = t ? [t.av ? 'Importado desde la notificación de Santander' : src[t.src] || '', t.time, t.card ? cardName(t.card) : '', t.by ? 'por ' + t.by : '', t.stmt ? 'cuadrado con el estado de cuenta' : ''].filter(Boolean).join(' · ') : '';
+  const sp = t && detServipag(t);
+  $('#tx-serv').innerHTML = sp ? `<div class="lab">Cuentas que pagaste</div>` + sp.L.slice().sort((a, b) => b.monto - a.monto).map(p => `<div class="brow" style="grid-template-columns:minmax(0,1fr) auto;padding:5px 0"><span>${esc(p.nombre)}${p.alias ? ` <span class="sub">${esc(p.alias)}</span>` : ''}</span><b>${fmt(+p.monto)}</b></div>`).join('') : '';
   if (!t && !preset) $('#tx-cat').value = guessCat('');
   // Un ingreso no tiene categoría, cuotas ni gasto fijo: esos campos se esconden y se muestra el tipo de ingreso.
   [$('#tx-cat').closest('label'), $('#tx-cuotas').closest('.f2'), $('#tx-defer').closest('.f2')].forEach(el => { if (el) el.style.display = inc ? 'none' : ''; });
@@ -872,8 +1001,9 @@ $('#ffix').addEventListener('submit', e => {
 });
 $('#fixlist').addEventListener('change', e => {
   const b = e.target.closest('[data-pago]'); if (!b) return;
-  const M = marcas(S.cyc); if (b.checked) M[b.dataset.pago] = Date.now(); else delete M[b.dataset.pago];
-  put('Config', { id: pagoKey(S.cyc), value: JSON.stringify(M) });
+  const k = b.dataset.pago, bo = k.startsWith('bo:') && boletas().L.find(x => 'bo:' + x.id == k), ci = bo ? cycleOf(bo.due) : S.cyc; // la marca de una boleta queda en el ciclo en que vence
+  const M = marcas(ci); if (b.checked) M[k] = Date.now(); else delete M[k];
+  put('Config', { id: pagoKey(ci), value: JSON.stringify(M) });
 });
 $('#sugbtn').onclick = () => {
   S.sug = sugeridos();
@@ -1209,7 +1339,7 @@ $('#syncbtn').onclick = async () => {
   const b = $('#syncbtn'); if (b.classList.contains('busy')) return;
   b.classList.add('busy');
   if (RO) { await load(); if (!S.err) toast('Datos actualizados'); b.classList.remove('busy'); return; }
-  try { const j = await call('sync'); const r = j.result || {}; await load(true); toast(r.compras || r.estados ? `${r.compras || 0} compra(s) y ${r.estados || 0} estado(s) de cuenta nuevos` : 'Todo al día'); }
+  try { const j = await call('sync'); const r = j.result || {}; await load(true); toast(r.faltan ? `Leí ${r.boletas} boletas y pagos. Quedan ${r.faltan} correos por leer: toca Sincronizar otra vez` : r.boletas && !r.compras && !r.estados ? `${r.boletas} boleta(s) o pago(s) nuevos` : r.compras || r.estados ? `${r.compras || 0} compra(s) y ${r.estados || 0} estado(s) de cuenta nuevos` : 'Todo al día'); }
   catch (e) { onErr(e); }
   finally { b.classList.remove('busy'); }
 };
@@ -1250,9 +1380,13 @@ document.addEventListener('click', async e => {
     render();
   }
 });
+for (const ev of ['click', 'pointerover', 'focusin']) $('#v-consumos').addEventListener(ev, e => {
+  const b = e.target.closest('.col'); if (!b) return;
+  const x = b.closest('.colbox'); x.querySelector('.rd').textContent = b.dataset.rd; x.querySelectorAll('.col').forEach(c => c.classList.toggle('on', c == b));
+});
 function refreshFilters() { const v = S.fcat; $('#fcat').innerHTML = '<option value="">Todas las categorías</option>' + catsSorted().map(c => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join(''); $('#fcat').value = v; }
 
-const VIEWS = ['resumen', 'movimientos', 'cuenta', 'cuotas', 'estados', 'fijos', 'ajustes'];
+const VIEWS = ['resumen', 'movimientos', 'cuenta', 'cuotas', 'estados', 'fijos', 'consumos', 'ajustes'];
 function show(v) {
   document.body.classList.toggle('nosetup', v == 'setup');
   ['setup', ...VIEWS].forEach(x => $('#v-' + x).classList.toggle('on', x == v));

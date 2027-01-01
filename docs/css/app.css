@@ -138,3 +138,21 @@ body.nosetup header nav,body.nosetup .cyc,body.nosetup #syncbtn,body.nosetup .fa
 .pago .m{display:grid;gap:6px;justify-items:end;text-align:right}
 .pago.listo{opacity:.6}
 .pago.listo b{text-decoration:line-through}
+/* Consumos: columnas por ciclo */
+.cols{display:grid;grid-template-columns:repeat(13,minmax(0,1fr));gap:2px;height:170px}
+.cols.chica{height:84px}
+.col{display:grid;grid-template-rows:minmax(0,1fr) 16px;gap:4px;padding:0;border:0;background:transparent}
+.col .cb{display:flex;flex-direction:column;justify-content:flex-end;align-items:center;gap:2px;height:100%;border-bottom:1px solid var(--line)}
+.col i{display:block;width:100%;max-width:24px;min-height:2px;background:var(--pri);opacity:.5}
+.col i:first-child{border-radius:4px 4px 0 0}
+.col.on i{opacity:1}
+.col i.pe{background:repeating-linear-gradient(45deg,var(--pri) 0 3px,transparent 3px 6px);box-shadow:inset 0 0 0 1px var(--pri)}
+.col small{font-size:11px;line-height:16px;color:var(--mut);white-space:nowrap;display:flex;justify-content:center;overflow:visible}
+.col.on small{color:var(--ink);font-weight:600}
+.rd{margin-bottom:6px;font-weight:600}
+.cons{padding:14px 0;border-top:1px solid var(--line)}
+.cons .ch{display:flex;justify-content:space-between;gap:12px}
+.tabla{border-collapse:collapse;font-size:13px;white-space:nowrap}
+.tabla th,.tabla td{padding:7px 10px;text-align:right;border-bottom:1px solid var(--line);font-variant-numeric:tabular-nums}
+.tabla th:first-child{text-align:left;position:sticky;left:0;background:var(--card)}
+#cons-g .card{align-self:start}

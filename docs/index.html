@@ -21,7 +21,7 @@
   <button class="btn" id="syncbtn" title="Traer compras y estados de cuenta nuevos"><span class="spin"></span><span class="lbl">Sincronizar</span></button>
  </div>
  <div class="wrap"><nav class="tabs" id="tabs">
-  <a href="#resumen">Resumen</a><a href="#movimientos">Movimientos</a><a href="#fijos">Pagos</a><a href="#cuenta">Cuenta</a><a href="#cuotas">Cuotas</a><a href="#estados">Estados de cuenta</a><a href="#ajustes">Ajustes</a>
+  <a href="#resumen">Resumen</a><a href="#movimientos">Movimientos</a><a href="#fijos">Pagos</a><a href="#consumos">Consumos</a><a href="#cuenta">Cuenta</a><a href="#cuotas">Cuotas</a><a href="#estados">Estados de cuenta</a><a href="#ajustes">Ajustes</a>
  </nav></div>
 </header>
 
@@ -138,8 +138,14 @@
    <p class="rw" style="margin-bottom:12px"><button class="btn" id="sugbtn" type="button">Agregar mis pagos habituales</button></p>
    <div class="ctable" id="fixlist"></div>
    <div id="pagos-o"></div>
-   <p class="sub" style="margin-top:12px">Marca cada pago al hacerlo. La app no paga nada: solo lleva la lista. Cuando importas los movimientos de la cuenta, los que reconoce se marcan solos.</p>
+   <p class="sub" style="margin-top:12px">Marca cada pago al hacerlo. La app no paga nada: solo lleva la lista. Las boletas que llegan a tu Gmail aparecen solas y se marcan al llegar su comprobante de pago. Al importar los movimientos de la cuenta, los que reconoce también se marcan solos.</p>
   </div>
+ </section>
+
+ <section class="view" id="v-consumos">
+  <div class="card"><h2 id="cons-t" style="margin-bottom:12px">Consumos</h2><div id="consumos"></div></div>
+  <div class="g2" id="cons-g"></div>
+  <details class="card"><summary><b>Ver los montos en una tabla</b></summary><div id="cons-tab" style="overflow-x:auto;margin-top:12px"></div></details>
  </section>
 
  <section class="view" id="v-ajustes">
@@ -207,6 +213,7 @@
  <label>Nota<input class="f" id="tx-note"></label>
  <label class="ck"><input type="checkbox" id="tx-remember"><span id="tx-remember-t">Recordar esta categoría para este comercio</span></label>
  <label class="ck"><input type="checkbox" id="tx-ignore">No contar este movimiento (reverso, duplicado…)</label>
+ <div id="tx-serv"></div>
  <p class="sub" id="tx-info"></p>
  <div class="acts"><button type="button" class="btn red sp" id="tx-del">Eliminar</button><button type="button" class="btn" data-close>Cancelar</button><button class="btn dark" type="submit">Guardar</button></div>
 </form></dialog>
