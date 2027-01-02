@@ -393,7 +393,8 @@ function renderResumen(ci, C) {
   $('#strips').innerHTML = cs.length ? cs.map(c => {
     const v = C.byCat[c.id] || 0, has = conLim(c.id), l = limOf(c.id, ci), pp = l > 0 ? v / l : v > 0 && has ? 2 : 0, w = has ? Math.min(100, Math.max(0, pp * 100)) : v / mx * 100;
     const sm = has ? (v > l ? `<small class="bad">Excedido en ${fmt(v - l)}</small>` : `<small>Quedan ${fmt(l - v)} de ${fmt(l)}</small>`) : `<small>Sin límite</small>`;
-    return `<button class="strip" data-cat="${esc(c.id)}"><span class="nm"><span class="dot" style="background:${esc(c.color)}"></span>${esc(c.name)}</span><span class="am">${fmt(v)}</span><span class="track"><i style="width:${w}%;background:${has ? stCol(pp) : esc(c.color)}"></i></span>${sm}</button>`;
+    const pc = porCobrar(c.id, ci).reduce((a, x) => a + x.v, 0), sp = pc ? `<small>Falta por cobrar cerca de ${fmt(pc)}</small>` : '';
+    return `<button class="strip" data-cat="${esc(c.id)}"><span class="nm"><span class="dot" style="background:${esc(c.color)}"></span>${esc(c.name)}</span><span class="am">${fmt(v)}</span><span class="track"><i style="width:${w}%;background:${has ? stCol(pp) : esc(c.color)}"></i></span>${sm}${sp}</button>`;
   }).join('') : '<p class="muted">Sin categorías aún.</p>';
   const MV = movidos(ci);
   $('#movebtn').style.display = C.isPast || cs.filter(c => conLim(c.id)).length < 2 ? 'none' : '';
@@ -475,6 +476,33 @@ function txRow(t, ci) {
   return `<button class="row${t.ignore ? ' off' : ''}" data-tx="${esc(t.id)}"><span class="ic" style="background:${esc(c.color)}">${esc(ini)}</span><span><span class="m">${esc(t.merchant)}</span><span class="s">${bits.join(' · ')}</span></span><span class="a"${inc ? ' style="color:var(--ok)"' : ''}>${inc ? '+' : ''}${fmt((n > 1 ? cval(t) : +t.amount) - (inc ? 0 : rc || 0))}${rc ? `<span class="s" style="justify-content:flex-end">${inc ? fmt(rc) + ' descontado de gastos' : 'pagado ' + fmt(n > 1 ? cval(t) : +t.amount)}</span>` : n > 1 ? `<span class="s" style="justify-content:flex-end">de ${fmt(+t.amount)}</span>` : ''}</span></button>`;
 }
 
+/* ---------- cobros que se repiten ----------
+   Suscripciones y seguros que se cobran todos los meses y aún no aparecen en el ciclo de hoy. Solo se informan: no suman al gasto.
+   Se reconocen por el nombre (sin códigos) y un monto parecido (±20%): el último, a más tardar 40 días antes de que empiece el ciclo (los cierres se corren), y al menos otro antes. */
+const CAT_REPITE = ['subs', 'seguros'];
+function porCobrar(id, ci) {
+  if (!CAT_REPITE.includes(id) || ci != cycleOf(today())) return [];
+  const clave = m => norm(m).split(' ').filter(w => w && !/\d/.test(w) && !/^(DL|PLAY|COM|MP|MERPAGO|STOCKHOLM)$/.test(w)).filter((w, i, L) => L.indexOf(w) == i).join(' ');
+  const T = live().filter(t => t.tipo != 'ingreso' && ncuo(t) == 1 && t.cat == id && +t.amount > 0 && base(t) >= ci - 4 && base(t) <= ci).sort((a, b) => b.date.localeCompare(a.date)), G = [];
+  for (const t of T) {
+    const k = clave(t.merchant), i = base(t);
+    let g = G.find(g => g.k == k && Math.abs(g.t.amount - t.amount) <= Math.max(g.t.amount, t.amount) * .2);
+    if (!g) G.push(g = { k, t, c: new Set(), mes: false });
+    // Mensual: entre el último cobro y otro anterior hay meses completos (±6 días). Dos cobros anuales parecidos no cuentan.
+    const n = dd(pd(t.date), pd(g.t.date)), r = n % 30.4; if (n > 20 && Math.min(r, 30.4 - r) <= 6) g.mes = true;
+    g.c.add(i);
+  }
+  return G.filter(g => !g.c.has(ci) && g.mes && dd(pd(g.t.date), cycRange(ci).start) <= 40).map(g => {
+    const d = pd(g.t.date), y = d.getFullYear(), m = d.getMonth() + 1;
+    return { n: g.t.merchant.replace(/\s+\S*\d{4,}\S*/g, ''), v: +g.t.amount, card: g.t.card, d: new Date(y, m, Math.min(d.getDate(), new Date(y, m + 1, 0).getDate())) };
+  }).sort((a, b) => a.d - b.d);
+}
+function porCobrarHtml(P, id) {
+  if (!P.length) return '';
+  const c = cat(id), hoy = pd(today());
+  return `<div class="day">Falta por cobrar este ciclo · ${fmt(P.reduce((a, x) => a + x.v, 0))}</div>` + P.map(x => `<div class="row"><span class="ic" style="background:${esc(c.color)};opacity:.45">${esc((x.n || '').replace(/[^A-Za-zÁÉÍÓÚÑ]/g, '').slice(0, 2).toUpperCase() || '$')}</span><span><span class="m">${esc(x.n)}</span><span class="s">${x.d < hoy ? `Se cobra cerca del ${fd(x.d)} · aún no llega a la app` : `Se cobra cerca del ${fd(x.d)}`}${x.card ? ' · ' + esc(cardName(x.card)) : ''}</span></span><span class="a" style="color:var(--mut)">≈ ${fmt(x.v)}</span></div>`).join('');
+}
+
 function renderMovs(ci) {
   const q = norm(S.q);
   let L = visible();
@@ -483,7 +511,7 @@ function renderMovs(ci) {
   L.sort((a, b) => (b.date + (b.time || '')).localeCompare(a.date + (a.time || '')));
   const tot = L.filter(t => !t.ignore && (t.tipo != 'ingreso' || compOf(ci).asCat.has(t.id))).reduce((a, t) => a + (q ? +t.amount : chargeN(t, ci)), 0);
   $('#movsum').textContent = `${L.length} movimiento${L.length == 1 ? '' : 's'} · ${fmt(tot)}` + (q ? ' · búsqueda en todos los ciclos' : ` · ciclo ${cycName(ci)}`);
-  let h = '', last = '';
+  let h = q ? '' : porCobrarHtml(porCobrar(S.fcat, ci), S.fcat), last = '';
   for (const t of L.slice(0, 500)) {
     if (t.date != last) { last = t.date; const d = pd(t.date); h += `<div class="day">${DIA[d.getDay()]} ${d.getDate()} de ${MESL[d.getMonth()]}</div>`; }
     h += txRow(t, ci);
