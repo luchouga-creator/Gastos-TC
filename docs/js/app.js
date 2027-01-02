@@ -470,6 +470,7 @@ function txRow(t, ci) {
   const rc = compOf(ci).red.get(t.id);
   const sp = inc || !S.boletas.size ? null : detServipag(t);
   if (sp) bits.push(`<span class="chip">Ver ${sp.L.length} cuenta${sp.L.length == 1 ? '' : 's'}</span>`);
+  const mb = inc || !S.boletas.size ? '' : mesBol(bolDe(t, sp)); if (mb) bits.push(mb[0].toUpperCase() + mb.slice(1));
   if (rc) bits.push(`<span class="chip">${inc ? 'Compensa gastos' : 'Compensado ' + fmt(rc)}</span>`);
   if (t.note) bits.push(esc(t.note));
   const ini = (t.merchant || '?').replace(/[^A-Za-zÁÉÍÓÚÑ]/g, '').slice(0, 2).toUpperCase() || '$';
@@ -617,6 +618,17 @@ function detServipag(t) {
   const C = boletas().comp.filter(c => c.total === +t.amount && t.date >= masDias(c.fecha, -1) && t.date <= masDias(c.fecha, 5));
   return C.find(c => c.L.length > 1) || (/SERVIPAG/.test(norm(t.merchant)) && C[0]) || null;
 }
+/** Meses en que se emitieron estas boletas: "boleta de diciembre" o "boletas de noviembre y diciembre". */
+function mesBol(B) {
+  const M = [...new Set(B.map(b => b.fecha.slice(0, 7)))].sort().map(k => MESL[+k.slice(5) - 1]);
+  return M.length ? `boleta${B.length > 1 ? 's' : ''} de ${M.length > 1 ? M.slice(0, -1).join(', ') + ' y ' : ''}${M[M.length - 1]}` : '';
+}
+/** Boletas que pagó un movimiento: las de su comprobante de Servipag o el gasto común. */
+function bolDe(t, sp) {
+  const L = boletas().L;
+  if (sp) return L.filter(b => sp.L.includes(b.pago));
+  return /COMUNIDAD|GASTOS? COMUN/.test(norm(t.merchant)) ? L.filter(b => b.empresa == 'comunidad' && b.pago && b.monto && +t.amount >= b.monto && +t.amount <= b.monto * 1.06 && Math.abs(dd(pd(b.pago.fecha), pd(t.date))) <= 5).slice(-1) : [];
+}
 /** Un pago de la lista que ya está representado por boletas: se quita (gasto común, una empresa) o se rebaja (el total estimado de Servipag). */
 function conBoletas(f, ci, p) {
   const B = boletasDe(ci), k = (f.name || '') + ' ' + (f.match || ''), N = norm(k);
@@ -638,11 +650,12 @@ function series(ci) {
   const mios = new Set(L.filter(b => b.empresa == 'comunidad' && b.monto).map(b => b.alias || ''));
   const AL = {}; for (const b of pagos) if (b.alias && (b.empresa != 'comunidad' || mios.has(b.alias))) (AL[b.empresa] ||= new Set()).add(b.alias);
   const varias = e => AL[e] && AL[e].size > 1;
-  const de = b => { const k = b.empresa + (varias(b.empresa) ? '|' + (b.alias || '') : ''); if (!M.has(k)) M.set(k, { k, grupo: b.grupo || 'otros', name: b.nombre + (varias(b.empresa) && b.alias ? ' · ' + b.alias : ''), v: {}, n: {}, pend: {} }); return M.get(k); };
+  const de = b => { const k = b.empresa + (varias(b.empresa) ? '|' + (b.alias || '') : ''); if (!M.has(k)) M.set(k, { k, grupo: b.grupo || 'otros', name: b.nombre + (varias(b.empresa) && b.alias ? ' · ' + b.alias : ''), v: {}, n: {}, pend: {}, bol: {} }); return M.get(k); };
   const con = new Set(pagos.map(p => p.empresa));
   for (const p of pagos) { if (p.empresa == 'comunidad' && !mios.has(p.alias || '')) continue; const s = de(p), i = cycleOf(p.fecha); s.v[i] = (s.v[i] || 0) + (+p.monto || 0); s.n[i] = (s.n[i] || 0) + 1; }
   for (const b of L) {
     if (!b.monto) continue;
+    if (b.pago && pagos.includes(b.pago) && (b.empresa != 'comunidad' || mios.has(b.pago.alias || ''))) { const s = de(b.pago), j = cycleOf(b.pago.fecha); (s.bol[j] ||= []).push(b); }
     const i = cycleOf(b.due);
     // Empresa que no pasa por Servipag: vale la boleta. Las demás ya están contadas en su pago.
     if (!con.has(b.empresa) && (b.pago || b.marca || i < cur - 1)) { const s = de(b); s.v[i] = (s.v[i] || 0) + b.monto; s.n[i] = (s.n[i] || 0) + 1; }
@@ -670,17 +683,18 @@ function renderConsumos(ci) {
   const A = series(ci), R = $('#consumos');
   $('#cons-t').textContent = 'Consumos de ' + cycName(ci).toLowerCase();
   if (!A.length) { $('#cons-g').innerHTML = ''; $('#cons-tab').innerHTML = ''; R.innerHTML = `<div class="empty"><h3>Aún no hay consumos</h3><p>Salen de las boletas y de los comprobantes de Servipag que llegan a tu Gmail. Toca Sincronizar: la primera vez el historial se lee por partes.</p></div>`; return; }
-  const sum = (i, k) => A.reduce((a, s) => a + (s[k][i] || 0), 0), now = A.reduce((a, s) => a + s.now, 0), pend = sum(ci, 'pend');
+  const B = A.flatMap(s => s.bol[ci] || []), sum = (i, k) => A.reduce((a, s) => a + (s[k][i] || 0), 0), now = A.reduce((a, s) => a + s.now, 0), pend = sum(ci, 'pend');
   let n = 0, t = 0; for (let i = ci - 6; i < ci; i++) { const v = sum(i, 'v'); if (v) { n++; t += v; } }
   const prom = n ? t / n : 0, ano = sum(ci - 12, 'v'), dif = (a, b) => b ? `${a >= b ? '+' : '−'}${Math.round(Math.abs(a - b) / b * 100)}%` : '—', cur = ci == cycleOf(today());
   R.innerHTML = `<div class="sub">${cur ? 'Lo que llevas, con las boletas por pagar' : 'Total del ciclo'}</div><div class="big">${fmt(now)}</div>` +
     `<div class="kpis" style="margin:12px 0">${[['Promedio de 6 meses', fmt(prom)], ['Mismo mes del año pasado', ano ? fmt(ano) : '—'], ['Por pagar', fmt(pend)], [cur ? 'Contra el promedio, hasta hoy' : 'Contra el promedio', dif(now, prom)]].map(([a, b]) => `<div class="kpi"><span>${a}</span><b>${b}</b></div>`).join('')}</div>` +
     A.filter(s => s.sube).sort((a, b) => b.sube - a.sube).map(s => `<div class="note warn" style="margin-bottom:8px"><b>${esc(s.name)} subió:</b> ${fmt(s.now)}, ${fmt(s.sube)} más que lo habitual (${fmt(s.tip)}).</div>`).join('') +
-    columnas(i => sum(i, 'v'), i => sum(i, 'pend'), ci) + `<p class="sub" style="margin-top:8px">Barra rayada: boletas que faltan por pagar. Estos montos ya están dentro del pago en tu cuenta o tarjeta: no se suman otra vez a tus gastos.</p>`;
+    columnas(i => sum(i, 'v'), i => sum(i, 'pend'), ci) + `<p class="sub" style="margin-top:8px">Barra rayada: boletas que faltan por pagar. Estos montos ya están dentro del pago en tu cuenta o tarjeta: no se suman otra vez a tus gastos.</p>` +
+    (B.length ? `<p class="sub" style="margin-top:8px">Se cuentan en el ciclo en que pagas: lo pagado en ${cycName(ci).toLowerCase()} incluye ${mesBol(B)}.</p>` : '');
   $('#cons-g').innerHTML = GRUPOS.map(([g, n]) => {
     const L = A.filter(s => s.grupo == g).sort((a, b) => b.prom - a.prom || b.now - a.now); if (!L.length) return '';
     return `<div class="card"><div class="head"><h2>${n}</h2><b>${fmt(L.reduce((a, s) => a + s.now, 0))}</b></div>` + L.map(s => {
-      const a = s.v[ci - 12], bits = [s.prom ? 'promedio ' + fmt(s.prom) : '', a ? `hace un año ${fmt(a)}` : '', s.n[ci] > 1 ? `${s.n[ci]} pagos en este ciclo` : ''].filter(Boolean).join(' · ');
+      const a = s.v[ci - 12], bits = [mesBol(s.bol[ci] || []), s.prom ? 'promedio ' + fmt(s.prom) : '', a ? `hace un año ${fmt(a)}` : '', s.n[ci] > 1 ? `${s.n[ci]} pagos en este ciclo` : ''].filter(Boolean).join(' · ');
       return `<div class="cons"><div class="ch"><b>${esc(s.name)}</b><b>${s.now ? fmt(s.now) : 'Sin pagos aún'}</b></div><p class="sub">${esc(bits)}</p>${columnas(i => s.v[i] || 0, i => s.pend[i] || 0, ci, true)}</div>`;
     }).join('') + '</div>';
   }).join('');
@@ -952,7 +966,7 @@ function openTx(t, preset) {
   const src = { ifttt: 'Importado desde la notificación de Santander', estado: 'Importado desde el estado de cuenta', manual: 'Ingresado a mano', pegado: 'Importado desde los movimientos copiados del banco', cuenta: 'Importado desde la cartola de la cuenta' };
   $('#tx-info').textContent = t ? [t.av ? 'Importado desde la notificación de Santander' : src[t.src] || '', t.time, t.card ? cardName(t.card) : '', t.by ? 'por ' + t.by : '', t.stmt ? 'cuadrado con el estado de cuenta' : ''].filter(Boolean).join(' · ') : '';
   const sp = t && detServipag(t);
-  $('#tx-serv').innerHTML = sp ? `<div class="lab">Cuentas que pagaste</div>` + sp.L.slice().sort((a, b) => b.monto - a.monto).map(p => `<div class="brow" style="grid-template-columns:minmax(0,1fr) auto;padding:5px 0"><span>${esc(p.nombre)}${p.alias ? ` <span class="sub">${esc(p.alias)}</span>` : ''}</span><b>${fmt(+p.monto)}</b></div>`).join('') : '';
+  $('#tx-serv').innerHTML = sp ? `<div class="lab">Cuentas que pagaste${mesBol(bolDe(t, sp)) ? ' · ' + mesBol(bolDe(t, sp)) : ''}</div>` + sp.L.slice().sort((a, b) => b.monto - a.monto).map(p => `<div class="brow" style="grid-template-columns:minmax(0,1fr) auto;padding:5px 0"><span>${esc(p.nombre)}${p.alias ? ` <span class="sub">${esc(p.alias)}</span>` : ''}</span><b>${fmt(+p.monto)}</b></div>`).join('') : '';
   if (!t && !preset) $('#tx-cat').value = guessCat('');
   // Un ingreso no tiene categoría, cuotas ni gasto fijo: esos campos se esconden y se muestra el tipo de ingreso.
   [$('#tx-cat').closest('label'), $('#tx-cuotas').closest('.f2'), $('#tx-defer').closest('.f2')].forEach(el => { if (el) el.style.display = inc ? 'none' : ''; });
