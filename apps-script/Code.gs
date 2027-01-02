@@ -689,7 +689,9 @@ function empresa_(texto) {
 const BOLETAS = [
   { lee: 'servipag', de: 'contacto@servipag.cl', asunto: /comprobante de pago/i, asuntoQ: 'comprobante' },
   { lee: 'recibo', e: 'GASTO COMUN', de: 'notificaciones@email.comunidadfeliz.com', asunto: /\]\s*Recibo de pago/i, asuntoQ: 'recibo' },
-  { lee: 'scotiabank', de: 'avisos.info@scotiabank.cl', asunto: /comprobante de pago/i, asuntoQ: '"comprobante de pago"' },
+  { lee: 'banco', banco: 'scotiabank', de: 'avisos.info@scotiabank.cl', asunto: /comprobante de pago/i, asuntoQ: '"comprobante de pago"' },
+  { lee: 'banco', banco: 'cencosud', de: 'notificaciones@cencosudscotiabank.cl', asunto: /^\s*pago realizado/i, asuntoQ: '"pago realizado"' },
+  { lee: 'banco', banco: 'santander', de: 'mensajeria@santander.cl', asunto: /pago deuda nacional|pago.*deuda facturada en d[oó]lares/i, asuntoQ: '"pago deuda nacional" OR "deuda facturada en dolares"' },
   { e: 'GASTO COMUN', de: 'notificaciones@email.comunidadfeliz.com', asunto: /\]\s*Gasto com[uú]n /i, asuntoQ: '"gasto común" -recordatorio', estricto: true },
   { e: 'AGUAS', de: 'aguasandinasadmin_dte@paperless.cl', asunto: /cuenta electr[oó]nica/i, asuntoQ: 'cuenta' },
   { e: 'ENEL', de: 'chile.enel.com', asunto: /^(?!.*(suscri|copia|opini|venc|recuerd)).*(boleta|cuenta)/i, asuntoQ: '{boleta cuenta}', estricto: true, sinMonto: true },
@@ -705,7 +707,7 @@ const BOLETAS = [
   { e: 'COSTANERA NORTE', de: 'comprobantes@info.cnorte.cl', asunto: /env[ií]o de boleta/i, asuntoQ: 'boleta', sinMonto: true },
   { e: 'COSTANERA NORTE', de: 'aviso@cnorte.cl', asunto: /pr[oó]xima a vencer/i, asuntoQ: 'vencer' }
 ];
-const BOL_VER = '1'; // al agregar empresas se sube, para volver a revisar el historial
+const BOL_VER = '2'; // al agregar empresas se sube, para volver a revisar el historial
 
 const MESES_ = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
 /** Primera fecha que aparece después de "clave": 30-12-2026, 30/12/2026, 21-dic-2026, 30 de Diciembre de 2026 o 30 - Noviembre - 2026. */
@@ -739,19 +741,20 @@ function leerServipag_(html) {
 }
 
 /**
- * Comprobante de Scotiabank por pagar el dividendo o la tarjeta. Tipo "comprobante": solo marca el pago en la lista,
+ * Comprobante de un banco por pagar el dividendo o una tarjeta. Tipo "comprobante": solo marca el pago en la lista,
  * no es una boleta ni suma al gasto. De la tarjeta se guardan los últimos 4 dígitos; del crédito, nada que lo identifique.
  */
-function leerScotiabank_(texto) {
-  const m = /total pagado[\s:*]*\$\s*(\d[\d.]*)/i.exec(texto), fecha = fechaTras_(texto, 'con fecha');
-  if (!m || !monto_(m[1]) || !fecha) return null;
-  const base = { tipo: 'comprobante', via: 'scotiabank', grupo: '', monto: monto_(m[1]), fecha: fecha };
-  if (/cuota dividendo|cr[eé]dito hipotecario/i.test(texto)) return Object.assign(base, { empresa: 'dividendo', nombre: 'Dividendo', alias: '' });
-  const t = /tarjeta[^*]{0,80}\*{2,}\s*(\d{4})\b/i.exec(texto);
-  return t ? Object.assign(base, { empresa: 'tarjeta', nombre: 'Tarjeta Scotiabank', alias: t[1] }) : null;
-}
-
-/** Boletas y pagos nuevos del correo. La primera vez trae el historial por partes (hasta 60 correos por vuelta). */
+function leerComprobante_(texto, banco) {
+  const fecha = fechaTras_(texto, 'con fecha|pago realizado el'), base = { tipo: 'comprobante', via: banco, grupo: '', fecha: fecha };
+  if (!fecha) return null;
+  const m = /(?:total pagado|monto del pago)[\s:*]*\$?\s*(\d[\d.]*)/i.exec(texto) || /terminada en\s*\d{4}\s*de\s*\$\s*(\d[\d.]*)/i.exec(texto);
+  const usd = /monto pagado[^\d$]{0,30}USD\s*(\d[\d.]*(?:,\d{1,2})?)/i.exec(texto);
+  const monto = usd ? Number(usd[1].replace(/\./g, '').replace(',', '.')) : m ? monto_(m[1]) : 0;
+  if (!monto) return null;
+  if (/cuota dividendo|cr[eé]dito hipotecario/i.test(texto)) return Object.assign(base, { empresa: 'dividendo', nombre: 'Dividendo', alias: '', monto: monto });
+  const t = /terminada en\s*(\d{4})\b/i.exec(texto) || /tarjeta[^*]{0,80}\*[*\s]*(\d{4})\b/i.exec(texto);
+  return t ? Object.assign(base, { empresa: usd ? 'tarjeta-usd' : 'tarjeta', nombre: 'Tarjeta' + (usd ? ' (dólares)' : ''), alias: t[1], monto: monto }) : null;
+}/** Boletas y pagos nuevos del correo. La primera vez trae el historial por partes (hasta 60 correos por vuelta). */
 function filasBoletas_(q) {
   const props = PropertiesService.getScriptProperties(), todo = props.getProperty('BOL_HIST') !== BOL_VER;
   const ya = leer_('Boletas'), mids = new Set(ya.map(b => b.mid)), vistos = new Set(String(props.getProperty('BOL_VISTOS') || '').split(',').filter(Boolean));
@@ -771,7 +774,7 @@ function filasBoletas_(q) {
       const nuevas = [];
       if (!s.asunto.test(asunto) || (s.texto && !s.texto.test(texto))) { /* otro correo del mismo remitente */ }
       else if (s.lee === 'servipag') leerServipag_(html).forEach((p, i) => nuevas.push(Object.assign(p, { id: 'p' + id + '_' + i, tipo: 'pago', via: 'servipag' })));
-      else if (s.lee === 'scotiabank') { const c = leerScotiabank_(texto); if (c) nuevas.push(Object.assign(c, { id: 'p' + id })); }
+      else if (s.lee === 'banco') { const c = leerComprobante_(texto, s.banco); if (c) nuevas.push(Object.assign(c, { id: 'p' + id })); }
       else if (s.lee === 'recibo') {
         const m = /Monto\s*:?\s*\$\s*(\d[\d.]*)/i.exec(texto) || /Total pagado\s*:?\s*\$\s*(\d[\d.]*)/i.exec(texto);
         if (m) nuevas.push(Object.assign(empresa_(s.e), { id: 'p' + id, tipo: 'pago', alias: alias, monto: monto_(m[1]), fecha: fechaTras_(texto, 'Fecha de pago') || fecha }));

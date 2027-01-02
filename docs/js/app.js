@@ -695,7 +695,7 @@ function listaPagos(ci) {
       if (!(+e.total > 0)) continue;
       const lim = ds(new Date(pd(e.pagarHasta).getTime() + 20 * DAY));
       const p = egr.find(t => t.date > e.hasta && t.date <= lim && (moneda == 'USD' ? /DIVISAS/i.test(t.merchant) : +t.amount === +e.total && (/^Pago de tarjeta/.test(t.note || '') || CTA_TARJETA.test(t.merchant) || /TARJETA/i.test(t.merchant))));
-      const cb = !p && moneda != 'USD' && boletas().banco.find(b => b.empresa == 'tarjeta' && String(b.alias).padStart(4, '0') == tarjeta && b.fecha > e.hasta && b.fecha <= lim && +b.monto >= +e.total);
+      const cb = !p && boletas().banco.find(b => b.empresa == (moneda == 'USD' ? 'tarjeta-usd' : 'tarjeta') && String(b.alias).padStart(4, '0') == tarjeta && b.fecha > e.hasta && b.fecha <= lim && +b.monto >= +e.total);
       out.push({ key: 'tc:' + k, name, sub, due: e.pagarHasta, real: true, correo: !!cb, amount: moneda == 'USD' ? Math.round(e.total * usdRate()) : +e.total, txt: moneda == 'USD' ? fmtU(+e.total) : '', hecho: p ? p.date : cb ? cb.fecha : '' });
     } else if (ci == cur && moneda != 'USD') {
       const u = L[L.length - 1], i = mi(u.pagarHasta) + 1;
