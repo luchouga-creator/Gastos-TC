@@ -490,7 +490,8 @@ const Statement = (() => {
       const sp = /\bde (\d{4})\s*$/i.exec(c[0]);
       let y = sp ? +sp[1] : f[3] ? +(f[3].length == 2 ? '20' + f[3] : f[3]) : +today.slice(0, 4);
       const dd = f[1].padStart(2, '0'), mm = f[2].padStart(2, '0');
-      if (!sp && !f[3] && `${y}-${mm}-${dd}` > today) y--;
+      // Sin año: en fin de semana o feriado el banco fecha el movimiento en el próximo día hábil, que puede ser unos días después de hoy (y del año siguiente).
+      if (!sp && !f[3]) { const lim = new Date(Date.parse(today) + 10 * 864e5).toISOString().slice(0, 10); y = +lim.slice(0, 4); if (`${y}-${mm}-${dd}` > lim) y--; }
       const date = `${y}-${mm}-${dd}`;
       // Columnas: con encabezado se usan por nombre; sin él, "Tipo" (Cargo/Abono) es opcional y el detalle es el primer texto que no es monto.
       const col = rx => head ? head.findIndex(h => rx.test(h)) : -1;
