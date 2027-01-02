@@ -393,8 +393,9 @@ function renderResumen(ci, C) {
   $('#strips').innerHTML = cs.length ? cs.map(c => {
     const v = C.byCat[c.id] || 0, has = conLim(c.id), l = limOf(c.id, ci), pp = l > 0 ? v / l : v > 0 && has ? 2 : 0, w = has ? Math.min(100, Math.max(0, pp * 100)) : v / mx * 100;
     const sm = has ? (v > l ? `<small class="bad">Excedido en ${fmt(v - l)}</small>` : `<small>Quedan ${fmt(l - v)} de ${fmt(l)}</small>`) : `<small>Sin límite</small>`;
-    const pc = porCobrar(c.id, ci).reduce((a, x) => a + x.v, 0), sp = pc ? `<small>Falta por cobrar cerca de ${fmt(pc)}</small>` : '';
-    return `<button class="strip" data-cat="${esc(c.id)}"><span class="nm"><span class="dot" style="background:${esc(c.color)}"></span>${esc(c.name)}</span><span class="am">${fmt(v)}</span><span class="track"><i style="width:${w}%;background:${has ? stCol(pp) : esc(c.color)}"></i></span>${sm}${sp}</button>`;
+    const pc = porCobrar(c.id, ci).reduce((a, x) => a + x.v, 0), pas = has && v + pc > l, w2 = Math.min(100 - w, pc / (has ? Math.max(l, 1) : mx) * 100),
+      sp = pc ? `<small${pas ? ' class="warn"' : ''}>Falta por cobrar cerca de ${fmt(pc)}: ${pas ? `pasarías el tope en ${fmt(v + pc - l)}` : has ? `quedarían ${fmt(l - v - pc)}` : `llegaría a ${fmt(v + pc)}`}</small>` : '';
+    return `<button class="strip" data-cat="${esc(c.id)}"><span class="nm"><span class="dot" style="background:${esc(c.color)}"></span>${esc(c.name)}</span><span class="am">${fmt(v)}</span><span class="track"><i style="width:${w}%;background:${has ? stCol(pp) : esc(c.color)}"></i>${pc && w2 > 0 ? `<i class="est" style="left:${w}%;width:${w2}%;background:${pas ? 'var(--warn)' : has ? 'var(--pri)' : esc(c.color)}"></i>` : ''}</span>${sm}${sp}</button>`;
   }).join('') : '<p class="muted">Sin categorías aún.</p>';
   const MV = movidos(ci);
   $('#movebtn').style.display = C.isPast || cs.filter(c => conLim(c.id)).length < 2 ? 'none' : '';
@@ -481,7 +482,31 @@ function txRow(t, ci) {
    Suscripciones y seguros que se cobran todos los meses y aún no aparecen en el ciclo de hoy. Solo se informan: no suman al gasto.
    Se reconocen por el nombre (sin códigos) y un monto parecido (±20%): el último, a más tardar 40 días antes de que empiece el ciclo (los cierres se corren), y al menos otro antes. */
 const CAT_REPITE = ['subs', 'seguros'];
+/** Último gasto común (comprobante del correo) que de verdad salió de tus cuentas: el de otra propiedad puede pagarlo otra persona. */
+const comMio = p => live().some(t => t.tipo != 'ingreso' && /COMUNIDAD|GASTOS? COMUN/.test(norm(t.merchant)) && +t.amount >= +p.monto && +t.amount <= +p.monto * 1.06 && Math.abs(dd(pd(p.fecha), pd(t.date))) <= 5);
+/** Cuentas básicas que aún no se pagan en el ciclo: la boleta si ya llegó y, si no, el promedio de lo pagado en el último año.
+    Solo las que se pagan todos los meses (en al menos dos de los tres ciclos anteriores). */
+function basicosPorCobrar(ci) {
+  if (!S.boletas.size) return [];
+  const R = cycRange(ci), { L, pagos } = boletas(), out = [];
+  for (const s of series(ci)) {
+    const [emp, alias] = s.k.split('|'), P = pagos.filter(p => p.empresa == emp && (alias == null || (p.alias || '') == alias)), u = P[P.length - 1];
+    if (emp == 'comunidad' && !P.slice(-3).some(comMio)) continue;
+    if (s.pend[ci]) {
+      const b = L.filter(b => b.empresa == emp && !b.pago && b.monto).pop();
+      out.push({ n: s.name, v: s.pend[ci], d: b ? pd(b.due) : R.end, txt: 'Según su boleta' });
+      continue;
+    }
+    if (!u || s.v[ci] || s.pend[ci + 1] || [1, 2, 3].filter(k => s.v[ci - k]).length < 2) continue;
+    let v = 0, n = 0; for (let i = ci - 12; i < ci; i++) if (s.v[i]) { v += s.v[i]; n += s.n[i]; }
+    let d = pd(u.fecha); const dia = d.getDate();
+    do { const y = d.getFullYear(), m = d.getMonth() + 1; d = new Date(y, m, Math.min(dia, new Date(y, m + 1, 0).getDate())); } while (d < R.start);
+    out.push({ n: s.name, v: Math.round(v / n), d: d > R.end ? R.end : d, txt: 'Promedio del último año' });
+  }
+  return out.sort((a, b) => a.d - b.d || b.v - a.v);
+}
 function porCobrar(id, ci) {
+  if (id == 'basicos' && ci == cycleOf(today())) return basicosPorCobrar(ci);
   if (!CAT_REPITE.includes(id) || ci != cycleOf(today())) return [];
   const clave = m => norm(m).split(' ').filter(w => w && !/\d/.test(w) && !/^(DL|PLAY|COM|MP|MERPAGO|STOCKHOLM)$/.test(w)).filter((w, i, L) => L.indexOf(w) == i).join(' ');
   const T = live().filter(t => t.tipo != 'ingreso' && ncuo(t) == 1 && t.cat == id && +t.amount > 0 && base(t) >= ci - 4 && base(t) <= ci).sort((a, b) => b.date.localeCompare(a.date)), G = [];
@@ -501,7 +526,7 @@ function porCobrar(id, ci) {
 function porCobrarHtml(P, id) {
   if (!P.length) return '';
   const c = cat(id), hoy = pd(today());
-  return `<div class="day">Falta por cobrar este ciclo · ${fmt(P.reduce((a, x) => a + x.v, 0))}</div>` + P.map(x => `<div class="row"><span class="ic" style="background:${esc(c.color)};opacity:.45">${esc((x.n || '').replace(/[^A-Za-zÁÉÍÓÚÑ]/g, '').slice(0, 2).toUpperCase() || '$')}</span><span><span class="m">${esc(x.n)}</span><span class="s">${x.d < hoy ? `Se cobra cerca del ${fd(x.d)} · aún no llega a la app` : `Se cobra cerca del ${fd(x.d)}`}${x.card ? ' · ' + esc(cardName(x.card)) : ''}</span></span><span class="a" style="color:var(--mut)">≈ ${fmt(x.v)}</span></div>`).join('');
+  return `<div class="day">Falta por cobrar este ciclo · ${fmt(P.reduce((a, x) => a + x.v, 0))}</div>` + P.map(x => `<div class="row"><span class="ic" style="background:${esc(c.color)};opacity:.45">${esc((x.n || '').replace(/[^A-Za-zÁÉÍÓÚÑ]/g, '').slice(0, 2).toUpperCase() || '$')}</span><span><span class="m">${esc(x.n)}</span><span class="s">${x.txt ? `${x.d < hoy ? 'Tocaba pagarla' : 'Se paga'} cerca del ${fd(x.d)}` : x.d < hoy ? `Se cobra cerca del ${fd(x.d)} · aún no llega a la app` : `Se cobra cerca del ${fd(x.d)}`}${x.txt ? ' · ' + x.txt : ''}${x.card ? ' · ' + esc(cardName(x.card)) : ''}</span></span><span class="a" style="color:var(--mut)">≈ ${fmt(x.v)}</span></div>`).join('');
 }
 
 function renderMovs(ci) {
