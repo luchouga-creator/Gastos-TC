@@ -675,7 +675,7 @@ const EMPRESAS = [
   ['comunidad', /GASTO COMUN|COMUNIDAD FELIZ/, 'Gasto común', 'casa'],
   ['vtr', /\bVTR\b/, 'VTR', 'telefonos'], ['claro', /\bCLARO\b/, 'Claro', 'telefonos'], ['wom', /\bWOM\b/, 'WOM', 'telefonos'], ['movistar', /MOVISTAR/, 'Movistar', 'telefonos'], ['entel', /\bENTEL\b/, 'Entel', 'telefonos'],
   ['avo', /VESPUCIO ORIENTE|\bAVO1?\b/, 'Vespucio Oriente', 'autopistas'], ['vsur', /VESPUCIO SUR/, 'Vespucio Sur', 'autopistas'], ['vnorte', /VESPUCIO NORTE/, 'Vespucio Norte', 'autopistas'],
-  ['cnorte', /COSTANERA NORTE/, 'Costanera Norte', 'autopistas'], ['maipo', /RUTA DEL MAIPO/, 'Ruta del Maipo', 'autopistas'], ['autopase', /AUTOPASE|AUTOPISTA CENTRAL/, 'Autopase', 'autopistas'], ['rutapass', /RUTAPASS/, 'RutaPass', 'autopistas']
+  ['cnorte', /COSTANERA NORTE/, 'Costanera Norte', 'autopistas'], ['maipo', /RUTA DEL MAIPO/, 'Ruta del Maipo', 'autopistas'], ['autopase', /AUTOPASE|AUTOPISTA CENTRAL/, 'Autopase', 'autopistas'], ['rutapass', /RUTAPASS|RUTA ?(78|68|66)\b/, 'RutaPass', 'autopistas']
 ];
 function empresa_(texto) {
   const N = normalizar_(texto), e = EMPRESAS.find(x => x[1].test(N));
@@ -689,6 +689,7 @@ function empresa_(texto) {
 const BOLETAS = [
   { lee: 'servipag', de: 'contacto@servipag.cl', asunto: /comprobante de pago/i, asuntoQ: 'comprobante' },
   { lee: 'recibo', e: 'GASTO COMUN', de: 'notificaciones@email.comunidadfeliz.com', asunto: /\]\s*Recibo de pago/i, asuntoQ: 'recibo' },
+  { lee: 'scotiabank', de: 'avisos.info@scotiabank.cl', asunto: /comprobante de pago/i, asuntoQ: '"comprobante de pago"' },
   { e: 'GASTO COMUN', de: 'notificaciones@email.comunidadfeliz.com', asunto: /\]\s*Gasto com[uú]n /i, asuntoQ: '"gasto común" -recordatorio', estricto: true },
   { e: 'AGUAS', de: 'aguasandinasadmin_dte@paperless.cl', asunto: /cuenta electr[oó]nica/i, asuntoQ: 'cuenta' },
   { e: 'ENEL', de: 'chile.enel.com', asunto: /^(?!.*(suscri|copia|opini|venc|recuerd)).*(boleta|cuenta)/i, asuntoQ: '{boleta cuenta}', estricto: true, sinMonto: true },
@@ -737,6 +738,19 @@ function leerServipag_(html) {
   return filas;
 }
 
+/**
+ * Comprobante de Scotiabank por pagar el dividendo o la tarjeta. Tipo "comprobante": solo marca el pago en la lista,
+ * no es una boleta ni suma al gasto. De la tarjeta se guardan los últimos 4 dígitos; del crédito, nada que lo identifique.
+ */
+function leerScotiabank_(texto) {
+  const m = /total pagado[\s:*]*\$\s*(\d[\d.]*)/i.exec(texto), fecha = fechaTras_(texto, 'con fecha');
+  if (!m || !monto_(m[1]) || !fecha) return null;
+  const base = { tipo: 'comprobante', via: 'scotiabank', grupo: '', monto: monto_(m[1]), fecha: fecha };
+  if (/cuota dividendo|cr[eé]dito hipotecario/i.test(texto)) return Object.assign(base, { empresa: 'dividendo', nombre: 'Dividendo', alias: '' });
+  const t = /tarjeta[^*]{0,80}\*{2,}\s*(\d{4})\b/i.exec(texto);
+  return t ? Object.assign(base, { empresa: 'tarjeta', nombre: 'Tarjeta Scotiabank', alias: t[1] }) : null;
+}
+
 /** Boletas y pagos nuevos del correo. La primera vez trae el historial por partes (hasta 60 correos por vuelta). */
 function filasBoletas_(q) {
   const props = PropertiesService.getScriptProperties(), todo = props.getProperty('BOL_HIST') !== BOL_VER;
@@ -757,6 +771,7 @@ function filasBoletas_(q) {
       const nuevas = [];
       if (!s.asunto.test(asunto) || (s.texto && !s.texto.test(texto))) { /* otro correo del mismo remitente */ }
       else if (s.lee === 'servipag') leerServipag_(html).forEach((p, i) => nuevas.push(Object.assign(p, { id: 'p' + id + '_' + i, tipo: 'pago', via: 'servipag' })));
+      else if (s.lee === 'scotiabank') { const c = leerScotiabank_(texto); if (c) nuevas.push(Object.assign(c, { id: 'p' + id })); }
       else if (s.lee === 'recibo') {
         const m = /Monto\s*:?\s*\$\s*(\d[\d.]*)/i.exec(texto) || /Total pagado\s*:?\s*\$\s*(\d[\d.]*)/i.exec(texto);
         if (m) nuevas.push(Object.assign(empresa_(s.e), { id: 'p' + id, tipo: 'pago', alias: alias, monto: monto_(m[1]), fecha: fechaTras_(texto, 'Fecha de pago') || fecha }));

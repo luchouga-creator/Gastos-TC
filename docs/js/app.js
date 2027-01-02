@@ -302,7 +302,7 @@ function calc(ci) {
     const p = pagado(f, DC);
     if (p.ok || (p.sum && M[f.id])) { fixedPaid.add(f.id); continue; }
     if (!tocaEl(f, ci) || compFijo(f)) continue;
-    const b = ci == cycleOf(today()) ? conBoletas(f, ci, p) : {}, falta = b.fuera || b.ok ? 0 : b.monto ?? +f.amount - p.sum;
+    const b = ci == cycleOf(today()) ? conBoletas(f, ci, p) : {}, cd = compDividendo(f, ci), falta = b.fuera || b.ok ? 0 : b.monto ?? (cd ? +cd.monto : +f.amount) - p.sum;
     if (falta > 0) pending.push(Object.assign({}, f, { amount: falta }));
   }
   if (ci == cycleOf(today())) {
@@ -549,18 +549,20 @@ const masDias = (s, n) => { const d = pd(s); d.setDate(d.getDate() + n); return 
 /** Boletas y pagos del correo, con cada boleta cruzada con su pago. */
 function boletas() {
   if (BOL) return BOL;
-  const all = [...S.boletas.values()].filter(b => b.fecha && b.empresa), pagos = all.filter(b => b.tipo == 'pago').sort((a, b) => a.fecha.localeCompare(b.fecha));
+  const all = [...S.boletas.values()].filter(b => b.fecha && b.empresa).map(b => /^ruta-?(78|68|66)\b/.test(b.empresa) ? Object.assign({}, b, { empresa: 'rutapass', nombre: 'RutaPass', grupo: 'autopistas' }) : b), pagos = all.filter(b => b.tipo == 'pago').sort((a, b) => a.fecha.localeCompare(b.fecha));
   let L = all.filter(b => b.tipo == 'boleta').sort((a, b) => a.fecha.localeCompare(b.fecha)).map(b => Object.assign({}, b, { monto: +b.monto || 0, due: b.vence || masDias(b.fecha, 18) }));
   // La boleta que llegó sin monto se reemplaza por el aviso posterior que sí lo trae. Un gasto común del que nunca llega el monto (lo paga otro) no se lista.
   L = L.filter(b => b.monto || !L.some(x => x.monto && x.empresa == b.empresa && x.fecha >= b.fecha && x.fecha <= masDias(b.fecha, 30)));
   const alias = {}; for (const p of pagos) if (p.fecha >= masDias(today(), -365)) (alias[p.empresa] ||= new Set()).add(p.alias || '');
-  const usados = new Set(), cerca = (b, f) => f >= b.fecha && f <= masDias(b.due, 60), mia = (b, p) => p.empresa == b.empresa && (b.empresa != 'comunidad' || (p.alias || '') == (b.alias || '')) && !usados.has(p.id) && cerca(b, p.fecha);
-  for (const b of L) { const p = pagos.find(p => b.monto && +p.monto === b.monto && mia(b, p)); if (p) { usados.add(p.id); b.pago = p; } }
+  const usados = new Set(), cerca = (b, f) => f >= masDias(b.fecha, -2) && f <= masDias(b.due, 60), mia = (b, p) => p.empresa == b.empresa && (b.empresa != 'comunidad' || (p.alias || '') == (b.alias || '')) && !usados.has(p.id) && cerca(b, p.fecha);
+  // De la más nueva a la más antigua: si una cuenta cobra siempre lo mismo, cada boleta toma el pago de su mes.
+  const R = L.slice().reverse();
+  for (const b of R) { const p = pagos.find(p => b.monto && +p.monto === b.monto && mia(b, p)); if (p) { usados.add(p.id); b.pago = p; } }
   // Un pago mayor puede incluir saldo anterior o intereses; con varias líneas en la misma empresa solo vale el monto exacto.
-  for (const b of L) if (!b.pago) { const p = (b.empresa == 'comunidad' || !alias[b.empresa] || alias[b.empresa].size < 2) && pagos.find(p => +p.monto >= b.monto * .98 && mia(b, p)); if (p) { usados.add(p.id); b.pago = p; } }
+  for (const b of R) if (!b.pago) { const p = (b.empresa == 'comunidad' || !alias[b.empresa] || alias[b.empresa].size < 2) && pagos.find(p => +p.monto >= b.monto * .98 && mia(b, p)); if (p) { usados.add(p.id); b.pago = p; } }
   // Pagada por otro medio: un cargo en tus cuentas por el mismo monto que nombra a la empresa o a un portal de pagos.
   const mov = live().filter(t => t.tipo != 'ingreso'), tomados = new Set();
-  for (const b of L) if (!b.pago && b.monto) {
+  for (const b of R) if (!b.pago && b.monto) {
     // La administración suma un cargo por pagar en línea: el cargo en la cuenta puede ser algo mayor que el gasto común.
     const gc = t => b.empresa == 'comunidad' && /COMUNIDAD|GASTOS? COMUN/.test(norm(t.merchant)) && +t.amount >= b.monto && +t.amount <= b.monto * 1.06;
     const t = mov.find(t => (+t.amount === b.monto || gc(t)) && !tomados.has(t.id) && cerca(b, t.date) && (esDe(t.merchant, b) || /SERVIPAG|WEBPAY|KHIPU|UNIRED|SENCILLITO|AUTOPISTA|COMUNIDAD|PAGO|TAG/.test(norm(t.merchant))));
@@ -569,7 +571,12 @@ function boletas() {
   for (const b of L) b.marca = +marcas(cycleOf(b.due))['bo:' + b.id] || 0;
   // Comprobantes completos de Servipag, para reconocer el cargo en la cuenta.
   const comp = new Map(); for (const p of pagos) if (p.via == 'servipag') { if (!comp.has(p.mid)) comp.set(p.mid, { fecha: p.fecha, total: 0, L: [] }); const c = comp.get(p.mid); c.total += +p.monto || 0; c.L.push(p); }
-  return BOL = { L, pagos, comp: [...comp.values()] };
+  return BOL = { L, pagos, comp: [...comp.values()], banco: all.filter(b => b.tipo == 'comprobante' && +b.monto > 0).sort((a, b) => a.fecha.localeCompare(b.fecha)) };
+}
+/** Comprobante del banco por el dividendo de este ciclo. El monto en pesos cambia cada mes con la UF, por eso se acepta una diferencia. */
+function compDividendo(f, ci) {
+  if (!/\bDIVIDENDO\b|\bHIPOTEC/.test(norm((f.name || '') + ' ' + (f.match || ''))) || compFijo(f)) return null;
+  return boletas().banco.filter(b => b.empresa == 'dividendo' && cycleOf(b.fecha) == ci && Math.abs(+b.monto - +f.amount) <= .15 * +f.amount).pop() || null;
 }
 /** Boletas que se muestran en los pagos de un ciclo: las que vencen en él y, en el actual, las atrasadas de hasta 45 días. */
 function boletasDe(ci) {
@@ -688,7 +695,8 @@ function listaPagos(ci) {
       if (!(+e.total > 0)) continue;
       const lim = ds(new Date(pd(e.pagarHasta).getTime() + 20 * DAY));
       const p = egr.find(t => t.date > e.hasta && t.date <= lim && (moneda == 'USD' ? /DIVISAS/i.test(t.merchant) : +t.amount === +e.total && (/^Pago de tarjeta/.test(t.note || '') || CTA_TARJETA.test(t.merchant) || /TARJETA/i.test(t.merchant))));
-      out.push({ key: 'tc:' + k, name, sub, due: e.pagarHasta, real: true, amount: moneda == 'USD' ? Math.round(e.total * usdRate()) : +e.total, txt: moneda == 'USD' ? fmtU(+e.total) : '', hecho: p ? p.date : '' });
+      const cb = !p && moneda != 'USD' && boletas().banco.find(b => b.empresa == 'tarjeta' && String(b.alias).padStart(4, '0') == tarjeta && b.fecha > e.hasta && b.fecha <= lim && +b.monto >= +e.total);
+      out.push({ key: 'tc:' + k, name, sub, due: e.pagarHasta, real: true, correo: !!cb, amount: moneda == 'USD' ? Math.round(e.total * usdRate()) : +e.total, txt: moneda == 'USD' ? fmtU(+e.total) : '', hecho: p ? p.date : cb ? cb.fecha : '' });
     } else if (ci == cur && moneda != 'USD') {
       const u = L[L.length - 1], i = mi(u.pagarHasta) + 1;
       if (cycleOf(u.pagarHasta) < ci && cycleOf(u.pagarHasta) >= ci - 2) out.push({ key: 'tc:' + k, name, sub, due: `${mk(i)}-${pad(Math.min(+u.pagarHasta.slice(8), dim(Math.floor(i / 12), i % 12 + 1)))}`, falta: true, amount: 0 });
@@ -698,10 +706,11 @@ function listaPagos(ci) {
   for (const f of S.fixed.values()) {
     const due = tocaEl(f, ci); if (!due) continue;
     const p = pagado(f, L), c = compFijo(f);
-    if (ci < cur && !p.ok && !M[f.id]) continue; // en un ciclo cerrado solo se muestra lo que se pagó
+    const cd = p.ok ? null : compDividendo(f, ci);
+    if (ci < cur && !p.ok && !cd && !M[f.id]) continue; // en un ciclo cerrado solo se muestra lo que se pagó
     const b = conBoletas(f, ci, p);
     if (b.fuera) continue; // ya están sus boletas en la lista
-    out.push({ key: f.id, fix: f.id, name: f.name, due, amount: b.monto ?? (+f.amount || 0), resto: b.monto != null && !M[f.id], correo: !!b.ok && !p.ok, auto: !!f.auto, parcial: !p.ok && b.monto == null && p.sum, hecho: p.ok ? p.date : '', comp: c ? c.i : '' });
+    out.push({ key: f.id, fix: f.id, name: f.name, due, amount: b.monto ?? (cd ? +cd.monto : +f.amount || 0), resto: b.monto != null && !M[f.id], correo: (!!b.ok || !!cd) && !p.ok, auto: !!f.auto, parcial: !p.ok && !cd && b.monto == null && p.sum, hecho: p.ok ? p.date : cd ? cd.fecha : '', comp: c ? c.i : '' });
   }
   for (const b of boletasDe(ci)) out.push({ key: 'bo:' + b.id, name: nomBol(b), due: b.due, real: !!b.vence, boleta: true, amount: b.monto || (b.pago && +b.pago.monto) || 0, marca: b.marca, hecho: b.pago ? b.pago.fecha : '', correo: !!(b.pago && !b.pago.cta),
     otra: !b.pago && boletas().L.some(x => x.empresa == b.empresa && x.alias == b.alias && x.fecha > b.fecha) });
